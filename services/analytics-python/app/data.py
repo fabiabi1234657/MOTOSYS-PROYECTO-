@@ -30,15 +30,17 @@ DIMENSIONS = {"category": "category", "make": "make",
               "workshop": "ifNull(toString(workshop_id), 'sin-taller')"}
 
 
-async def monthly(store, ids, dimension, since, until):
+async def monthly(store, ids, dimension, since, until, kind=None):
     if not ids:
         return []
     column = DIMENSIONS[dimension]
+    kind_filter = "AND kind = {kind:String}" if kind else ""
+    bindings = {"kind": kind} if kind else {}
     return await store.query(
         f"""SELECT toString(toStartOfMonth(occurred_at)) AS month, {column} AS bucket,
         sum(amount_cop) AS total_cop, count() AS events
         FROM motosys.fact_vehicle_events FINAL WHERE motorcycle_id IN {{ids:Array(UUID)}}
-        AND occurred_at >= {{since:Date}} AND occurred_at < {{until:Date}}
+        AND occurred_at >= {{since:Date}} AND occurred_at < {{until:Date}} {kind_filter}
         GROUP BY month,bucket ORDER BY month,bucket LIMIT 2000""",
-        ids=ids, since=since, until=until,
+        ids=ids, since=since, until=until, **bindings,
     )

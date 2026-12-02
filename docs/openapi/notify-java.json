@@ -513,6 +513,9 @@
           "createdAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "fileName": {
+            "type": "string"
           }
         }
       },

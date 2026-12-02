@@ -1,0 +1,42 @@
+services:
+  core:
+    environment:
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_PASSWORD: ${MOTOSYS_LOAD_CLICKHOUSE_PASSWORD:?Define a temporary test password}
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8-alpine
+    mem_limit: 768m
+    environment:
+      CLICKHOUSE_DB: motosys
+      CLICKHOUSE_USER: motosys
+      CLICKHOUSE_PASSWORD: ${MOTOSYS_LOAD_CLICKHOUSE_PASSWORD:?Define a temporary test password}
+    volumes:
+      - ../../infra/init/clickhouse.xml:/etc/clickhouse-server/config.d/memory.xml:ro
+      - ../../infra/init/clickhouse.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8123/ping"]
+      interval: 4s
+      timeout: 4s
+      retries: 30
+  analytics-python:
+    image: motosys-apps-analytics-python
+    mem_limit: 256m
+    environment:
+      DATABASE_URL: postgres://motosys@postgres:5432/motosys
+      REDIS_URL: redis://redis:6379
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_PASSWORD: ${MOTOSYS_LOAD_CLICKHOUSE_PASSWORD:?Define a temporary test password}
+    volumes:
+      - ../../services/analytics-python/app:/app/app:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3002/health', timeout=3)"]
+      interval: 4s
+      timeout: 4s
+      retries: 30

@@ -1,3 +1,4 @@
+import { drainOutbox, inTransaction } from './postgres-transaction.mjs';
 import cassandra from 'cassandra-driver';
 
 const { Uuid, TimeUuid, LocalDate } = cassandra.types;
@@ -42,10 +43,9 @@ export function startProjections(db) {
   }
 
   let working;
-  async function run() {
-    const client = await db.connect();
-    try {
-      await client.query('BEGIN');
+  let stopping = false;
+  function runNext() {
+    return inTransaction(db, async client => {
       const { rows: [row] } = await client.query(`SELECT id, kind, payload FROM projection_outbox
         WHERE delivered_at IS NULL AND next_attempt <= now() AND kind=ANY($1)
         ORDER BY next_attempt, id LIMIT 1 FOR UPDATE SKIP LOCKED`, [enabled]);
@@ -58,18 +58,13 @@ export function startProjections(db) {
           process.stderr.write('Proyección pendiente de reintento.\n');
         }
       }
-      await client.query('COMMIT');
-    } catch (error) {
-      await client.query('ROLLBACK');
-      throw error;
-    } finally {
-      client.release();
-    }
+      return Boolean(row);
+    });
   }
 
   const timer = enabled.length ? setInterval(() => {
-    if (working) return;
-    working = run().catch(() => process.stderr.write('Outbox de proyecciones no disponible.\n'))
+    if (working || stopping) return;
+    working = drainOutbox(runNext, () => stopping).catch(() => process.stderr.write('Outbox de proyecciones no disponible.\n'))
       .finally(() => { working = undefined; });
   }, 500) : null;
   timer?.unref();
@@ -85,6 +80,7 @@ export function startProjections(db) {
       }));
     },
     async stop() {
+      stopping = true;
       if (timer) clearInterval(timer);
       await working;
       if (cql) await cql.shutdown();

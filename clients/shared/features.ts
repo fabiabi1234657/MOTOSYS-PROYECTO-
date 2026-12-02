@@ -3,7 +3,7 @@ import type { Account } from './api.ts';
 export type Field = {
   name: string;
   label: string;
-  type?: 'number' | 'date' | 'file' | 'password' | 'email';
+  type?: 'number' | 'decimal' | 'date' | 'file' | 'password' | 'email';
   optional?: boolean;
   options?: string[];
 };
@@ -24,10 +24,13 @@ const f = (name: string, label: string, type?: Field['type'], optional?: boolean
   type,
   optional,
 });
-const select = (name: string, label: string, options: string[]): Field => ({ name, label, options });
+const select = (name: string, label: string, options: string[], optional = false): Field => ({ name, label, options, optional });
 const moto = f('motorcycleId', 'ID de motocicleta');
 const shop = f('workshopId', 'ID de taller');
-const details = [f('plate', 'Placa'), f('make', 'Marca'), f('model', 'Modelo')];
+const details = [f('plate', 'Placa'), f('make', 'Marca'), f('model', 'Modelo'), f('modelYear', 'Año del modelo', 'number', true)];
+const brands = ['Yamaha', 'Bajaj', 'Honda'];
+const availability = select('availability', 'Disponibilidad', ['IN_STOCK', 'ON_ORDER', 'OUT_OF_STOCK']);
+const workshopPath = '/api/core/workshops/{workshopId}';
 
 export const panels = [
   {
@@ -40,6 +43,18 @@ export const panels = [
       { id: 'delete', label: 'Eliminar motocicleta', path: '/api/core/motorcycles/{motorcycleId}', method: 'DELETE', fields: [moto] },
       { id: 'odo', label: 'Actualizar odómetro', path: '/api/core/motorcycles/{motorcycleId}/odometer', method: 'PATCH', fields: [moto, f('kilometers', 'Kilómetros', 'number')] },
       { id: 'history', label: 'Consultar historial', path: '/api/core/motorcycles/{motorcycleId}/events', fields: [moto] },
+      {
+        id: 'part', label: 'Registrar cambio de pieza', path: '/api/core/motorcycles/{motorcycleId}/events',
+        method: 'POST', event: true,
+        fields: [
+          moto, select('partType', 'Pieza o consumible', ['Llanta', 'Frenos', 'Kit de arrastre', 'Batería', 'Aceite', 'Otra pieza']),
+          f('partName', 'Nombre de la pieza', undefined, true),
+          select('partPosition', 'Posición', ['General', 'Delantera', 'Trasera']),
+          f('description', 'Descripción', undefined, true), f('amountCop', 'Importe COP', 'number'),
+          f('occurredAt', 'Fecha del cambio', 'date'), f('reviewDueAt', 'Revisar el día', 'date', true),
+          f('reviewKilometers', 'Revisar cuando el odómetro marque (km)', 'number', true),
+        ],
+      },
       {
         id: 'event',
         label: 'Registrar gasto o mantenimiento',
@@ -63,7 +78,6 @@ export const panels = [
     actions: [
       { id: 'docs', label: 'Consultar documentos', path: '/api/notify/documents/{motorcycleId}', fields: [moto] },
       { id: 'upload', label: 'Subir documento', path: '/api/notify/documents/{motorcycleId}', method: 'POST', fields: [moto, f('file', 'Archivo', 'file')] },
-      { id: 'download', label: 'Descargar documento', path: '/api/notify/documents/{motorcycleId}/{documentId}', fields: [moto, f('documentId', 'ID de documento')], binary: 'documento.bin' },
       { id: 'notifications', label: 'Notificaciones', path: '/api/notify/notifications' },
       { id: 'reminders', label: 'Recordatorios', path: '/api/notify/reminders' },
       { id: 'remind', label: 'Crear recordatorio', path: '/api/notify/reminders', method: 'POST', fields: [moto, f('dueAt', 'Vencimiento', 'date', true), f('kilometers', 'Kilómetros', 'number', true)] },
@@ -96,11 +110,36 @@ export const panels = [
     ],
   },
   {
+    id: 'directory', label: 'Buscar talleres', actions: [],
+  },
+  {
     id: 'workshop',
     label: 'Taller y facturas',
     actions: [
       { id: 'shops', label: 'Consultar talleres', path: '/api/core/workshops' },
       { id: 'shop-add', label: 'Crear taller', path: '/api/core/workshops', method: 'POST', fields: [f('name', 'Nombre'), f('documentId', 'Documento')] },
+      { id: 'shop-profile', label: 'Consultar ficha y estado', path: workshopPath + '/directory', fields: [shop] },
+      {
+        id: 'shop-profile-save', label: 'Guardar ficha y solicitar publicación', path: workshopPath + '/directory', method: 'PATCH',
+        fields: [shop, f('city', 'Ciudad'), f('neighborhood', 'Barrio'), f('address', 'Dirección pública'),
+          f('phone', 'Teléfono con código de país (+57…)', undefined, true),
+          f('whatsapp', 'WhatsApp con código de país (+57…)', undefined, true),
+          f('latitude', 'Latitud del taller', 'decimal', true), f('longitude', 'Longitud del taller', 'decimal', true),
+          select('requestedBrand', 'Solicitar acreditación de marca', brands, true),
+          f('applicationNote', 'Nota privada para revisión', undefined, true)],
+      },
+      { id: 'shop-inventory', label: 'Consultar inventario publicado', path: workshopPath + '/inventory', fields: [shop] },
+      {
+        id: 'shop-listing', label: 'Guardar repuesto', path: workshopPath + '/inventory', method: 'PATCH',
+        fields: [shop, f('sku', 'SKU'), f('name', 'Nombre del repuesto'), f('manufacturer', 'Fabricante'),
+          select('origin', 'Origen', ['ORIGINAL', 'COMPATIBLE', 'UNVERIFIED']), availability,
+          f('warranty', 'Garantía ofrecida', undefined, true),
+          f('compatibility', 'Compatibilidad (Marca | Modelo | Año; …)')],
+      },
+      {
+        id: 'shop-stock', label: 'Actualizar disponibilidad', path: workshopPath + '/stock', method: 'PATCH',
+        fields: [shop, f('sku', 'SKU'), availability],
+      },
       { id: 'products', label: 'Consultar catálogo', path: '/api/core/workshops/{workshopId}/products', fields: [shop] },
       { id: 'sku', label: 'Registrar producto', path: '/api/core/workshops/{workshopId}/products', method: 'POST', fields: [shop, f('sku', 'SKU'), f('name', 'Nombre')] },
       { id: 'invoices', label: 'Consultar facturas', path: '/api/core/workshops/{workshopId}/invoices', fields: [shop] },
@@ -117,6 +156,13 @@ export const panels = [
     id: 'admin',
     label: 'Administración',
     actions: [
+      { id: 'directory-inbox', label: 'Solicitudes del directorio', path: '/api/core/admin/directory' },
+      {
+        id: 'directory-review', label: 'Revisar publicación del taller',
+        path: '/api/core/admin/directory/{workshopId}', method: 'PATCH',
+        fields: [shop, select('decision', 'Decisión', ['APPROVE', 'UNPUBLISH']),
+          select('brand', 'Marca verificada', brands, true), f('evidence', 'Fuente privada de verificación', undefined, true)],
+      },
       {
         id: 'role',
         label: 'Asignar rol',
@@ -144,6 +190,9 @@ export function accountPanels(account: Account) {
 const UUID_PATTERN = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 function validateTypedValue(field: Field, raw: string): string | undefined {
+  if (field.type === 'decimal' && (!/^-?\d+(?:[.,]\d+)?$/.test(raw) || !Number.isFinite(Number(raw.replace(',', '.'))))) {
+    return 'Escribe un número válido.';
+  }
   if (field.type === 'number' && (!/^\d+$/.test(raw) || !Number.isSafeInteger(Number(raw)))) {
     return 'Escribe un entero válido.';
   }
@@ -154,6 +203,9 @@ function validateTypedValue(field: Field, raw: string): string | undefined {
 }
 
 function toTypedBodyValue(field: Field, raw: string): unknown {
+  if (field.type === 'decimal') {
+    return Number(raw.replace(',', '.'));
+  }
   if (field.type === 'number') {
     return Number(raw);
   }
@@ -201,7 +253,7 @@ function processField(
   } else if (!action.method) {
     state.query.set(field.name, raw);
   } else {
-    state.body[field.name] = toTypedBodyValue(field, raw);
+    state.body[field.name] = field.name === 'reviewDueAt' ? raw + 'T05:00:00.000Z' : toTypedBodyValue(field, raw);
   }
 }
 
@@ -213,6 +265,27 @@ function resolveRequestBody(action: Action, body: Record<string, unknown>, file?
     return undefined;
   }
   return body;
+}
+
+function preparePart(body: Record<string, unknown>, errors: Record<string, string>) {
+  const { partType, partName, partPosition, reviewDueAt, reviewKilometers } = body;
+  if (partType === 'Otra pieza' && !partName) {
+    errors.partName = 'Escribe el nombre de la pieza.';
+  }
+  if (typeof partName === 'string' && partName.length > 60) {
+    errors.partName = 'Usa hasta 60 caracteres.';
+  }
+  if (typeof reviewDueAt === 'string' && (new Date(reviewDueAt).toString() === 'Invalid Date'
+    || new Date(reviewDueAt).toISOString() !== reviewDueAt || reviewDueAt <= String(body.occurredAt))) {
+    errors.reviewDueAt = 'Elige una fecha válida posterior al cambio.';
+  }
+  if (typeof reviewKilometers === 'number' && (reviewKilometers <= 0 || reviewKilometers > 2147483647)) {
+    errors.reviewKilometers = 'Indica una lectura de odómetro válida.';
+  }
+  body.kind = 'MAINTENANCE';
+  body.category = 'preventivo';
+  body.description ||= 'Cambio de ' + String(partName || partType)
+    + (partPosition === 'General' ? '' : ' · ' + String(partPosition).toLowerCase());
 }
 
 export function prepare(action: Action, values: Record<string, string>, file?: FormData) {
@@ -230,6 +303,7 @@ export function prepare(action: Action, values: Record<string, string>, file?: F
   if (action.id === 'remind' && !state.body.dueAt && state.body.kilometers === undefined) {
     state.errors.dueAt = 'Elige fecha o kilometraje.';
   }
+  if (action.id === 'part') preparePart(state.body, state.errors);
 
   const suffix = state.query.toString();
   return {

@@ -3,6 +3,9 @@ package co.motosys.notify.service;
 import co.motosys.notify.repository.NotificationStore;
 import java.time.Instant;
 import java.util.List;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.UUID;
 import org.springframework.data.annotation.Id;
 import org.springframework.data.mongodb.core.MongoTemplate;
@@ -48,13 +51,37 @@ public class ReminderService {
     }
 
     private void dueByMileage() {
-        try (var pending = mongo.stream(Query.query(Criteria.where("status").is("PENDING").and("kilometers").ne(null)), Reminder.class)) {
-            pending
-                .forEach(reminder -> {
-                    List<Integer> current = postgres.queryForList("SELECT odometer_km FROM motorcycles WHERE id=?",
-                            Integer.class, UUID.fromString(reminder.motorcycleId()));
-                    if (!current.isEmpty() && current.getFirst() >= reminder.kilometers()) dispatch(reminder);
-                });
+        Query query = Query.query(Criteria.where("status").is("PENDING").and("kilometers").ne(null));
+        try (var pending = mongo.stream(query, Reminder.class)) {
+            var iterator = pending.iterator();
+            while (iterator.hasNext()) {
+                List<Reminder> batch = new ArrayList<>(100);
+                while (batch.size() < 100 && iterator.hasNext()) {
+                    batch.add(iterator.next());
+                }
+                dispatchMileageBatch(batch);
+            }
+        }
+    }
+
+    private void dispatchMileageBatch(List<Reminder> batch) {
+        UUID[] ids = batch.stream().map(row -> UUID.fromString(row.motorcycleId())).distinct().toArray(UUID[]::new);
+        Map<UUID, Integer> readings = postgres.query(connection -> {
+            var statement = connection.prepareStatement("SELECT id, odometer_km FROM motorcycles WHERE id = ANY (?)");
+            statement.setArray(1, connection.createArrayOf("uuid", ids));
+            return statement;
+        }, rows -> {
+            Map<UUID, Integer> result = new HashMap<>();
+            while (rows.next()) {
+                result.put(rows.getObject("id", UUID.class), rows.getInt("odometer_km"));
+            }
+            return result;
+        });
+        for (Reminder reminder : batch) {
+            Integer kilometers = readings.get(UUID.fromString(reminder.motorcycleId()));
+            if (kilometers != null && kilometers >= reminder.kilometers()) {
+                dispatch(reminder);
+            }
         }
     }
 

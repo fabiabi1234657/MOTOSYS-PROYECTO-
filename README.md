@@ -85,3 +85,5 @@ python infra/scripts/seed-all.py --admin-email tu-correo@example.com
 ```
 
 Abre `https://localhost:8443` después de confiar en el certificado de esa instancia. La [guía de la Fase 6](docs/fase-6.md) cubre el APK, la conexión LAN, los flujos por rol y la revisión de entrega. El [informe](docs/informe-proyecto.md) enlaza la evidencia del proyecto.
+
+La [guía del directorio de talleres y repuestos](docs/directorio-talleres.md) explica la búsqueda, el inventario por SKU y la revisión de afiliaciones.

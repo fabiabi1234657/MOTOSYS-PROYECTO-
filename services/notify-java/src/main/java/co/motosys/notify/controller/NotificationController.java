@@ -50,7 +50,8 @@ public class NotificationController {
     @GetMapping("/notifications")
     public List<NotificationStore.Notice> list(@RequestHeader(value = "Authorization", required = false) String authorization) {
         var account = access.authenticate(authorization);
-        return notifications.forUser(account.id()).stream()
-                .filter(row -> access.canRead(account, java.util.UUID.fromString(row.motorcycleId()))).toList();
+        var rows = notifications.forUser(account.id());
+        var readable = access.readableMotorcycles(account, rows.stream().map(NotificationStore.Notice::motorcycleId).toList());
+        return rows.stream().filter(row -> readable.contains(java.util.UUID.fromString(row.motorcycleId()))).toList();
     }
 }

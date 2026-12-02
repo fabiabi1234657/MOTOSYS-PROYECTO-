@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --experimental-strip-types --test test/domain.test.ts test/oidc.test.mjs test/tco.test.mjs test/password-reset.test.mjs"
+    "test": "node --experimental-strip-types --test test/domain.test.ts test/oidc.test.mjs test/tco.test.mjs test/password-reset.test.mjs test/postgres-transaction.test.mjs"
   },
   "dependencies": {
     "@nestjs/common": "11.2.11",

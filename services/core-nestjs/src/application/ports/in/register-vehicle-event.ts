@@ -8,6 +8,11 @@ export interface VehicleEventInput {
   amountCop: number;
   occurredAt: string;
   idempotencyKey: string;
+  partType?: string;
+  partName?: string;
+  partPosition?: string;
+  reviewDueAt?: string;
+  reviewKilometers?: number;
 }
 
 export type RegistrationResult =

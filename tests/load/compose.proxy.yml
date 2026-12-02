@@ -1,0 +1,39 @@
+services:
+  core:
+    environment:
+      HOST: 0.0.0.0
+      TRUSTED_PROXY_IP: 172.29.241.2
+    volumes:
+      - ../../services/core-nestjs/src:/app/src:ro
+    networks:
+      default: {}
+      core_ingress:
+        aliases: [core-gateway]
+        ipv4_address: 172.29.241.3
+  proxy:
+    image: motosys-apps-proxy
+    volumes:
+      - ../../infra/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ../../infra/tls:/etc/motosys/tls:ro
+    depends_on:
+      core:
+        condition: service_healthy
+    networks:
+      default: {}
+      core_ingress:
+        ipv4_address: 172.29.241.2
+  verifier: &verification-client
+    image: motosys-apps-core-nestjs
+    entrypoint: ["node", "-e", "setInterval(() => {}, 60000)"]
+    volumes:
+      - ./proxy-registration.mjs:/checks/proxy-registration.mjs:ro
+      - ../../infra/tls/localhost.crt:/checks/localhost.crt:ro
+    depends_on: [proxy]
+  verifier-b:
+    <<: *verification-client
+networks:
+  core_ingress:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.29.241.0/29

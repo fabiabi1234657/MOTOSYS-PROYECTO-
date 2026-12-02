@@ -1,3 +1,4 @@
+import { drainOutbox, inTransaction } from './postgres-transaction.mjs';
 import CircuitBreaker from 'opossum';
 import amqp from 'amqplib';
 
@@ -40,10 +41,9 @@ export function startNotifications(db) {
   });
 
   let job;
-  async function dispatch() {
-    const client = await db.connect();
-    try {
-      await client.query('BEGIN');
+  let stopping = false;
+  function dispatchNext() {
+    return inTransaction(db, async client => {
       const { rows: [event] } = await client.query(
         `SELECT e.id, e.kind, e.motorcycle_id, e.actor_id
          FROM notification_outbox o JOIN vehicle_events e ON e.id=o.event_id
@@ -53,21 +53,18 @@ export function startNotifications(db) {
         await breaker.fire(event);
         await client.query('UPDATE notification_outbox SET delivered_at=now() WHERE event_id=$1', [event.id]);
       }
-      await client.query('COMMIT');
-    } catch (error) {
-      await client.query('ROLLBACK');
-      throw error;
-    } finally {
-      client.release();
-    }
+      return Boolean(event);
+    });
   }
+
   const timer = setInterval(() => {
-    if (job) return;
-    job = dispatch().catch(() => process.stderr.write('Notificación pendiente de reintento.\n'))
+    if (job || stopping) return;
+    job = drainOutbox(dispatchNext, () => stopping).catch(() => process.stderr.write('Notificación pendiente de reintento.\n'))
       .finally(() => { job = undefined; });
   }, 2000);
   timer.unref();
   return async () => {
+    stopping = true;
     clearInterval(timer);
     await job;
     breaker.shutdown();

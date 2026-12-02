@@ -1,0 +1,46 @@
+services:
+  postgres:
+    image: postgres:16.4-alpine
+    mem_limit: 192m
+    environment:
+      POSTGRES_DB: motosys
+      POSTGRES_USER: motosys
+      POSTGRES_HOST_AUTH_METHOD: trust
+    volumes:
+      - ../../infra/init/postgres.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ../../infra/init/core-auth.sql:/docker-entrypoint-initdb.d/02-auth.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U motosys -d motosys"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+  redis:
+    image: redis:7.4.1-alpine
+    mem_limit: 96m
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+  core:
+    image: ${MOTOSYS_TEST_CORE_IMAGE:-motosys-apps-core-nestjs}
+    mem_limit: 256m
+    environment:
+      DATABASE_URL: postgres://motosys@postgres:5432/motosys
+      REDIS_URL: redis://redis:6379
+      HOST: 127.0.0.1
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then(r => {if (!r.ok) process.exitCode = 1})"]
+      interval: 2s
+      timeout: 4s
+      retries: 30
+    volumes:
+      - ./register.mjs:/app/register-load.mjs:ro
+networks:
+  default:
+    internal: true

@@ -52,9 +52,9 @@ export class PostgresVehicleEventStore implements VehicleEventStore {
     event: VehicleEventInput,
     authorize: (motorcycle: MotorcycleScope) => boolean,
   ): Promise<RegistrationResult> {
-    const { rows: [motorcycle] } = await client.query<MotorcycleScope>(
-      `SELECT owner_id AS "ownerId", workshop_id AS "workshopId"
-       FROM motorcycles WHERE id = $1 FOR SHARE`,
+    const { rows: [motorcycle] } = await client.query<MotorcycleScope & { odometer_km: number }>(
+      `SELECT owner_id AS "ownerId", workshop_id AS "workshopId", odometer_km
+       FROM motorcycles WHERE id = $1 FOR ${event.partType ? 'UPDATE' : 'SHARE'}`,
       [event.motorcycleId],
     );
     if (!motorcycle) return { status: 'missing' };
@@ -64,6 +64,8 @@ export class PostgresVehicleEventStore implements VehicleEventStore {
     const fingerprint = createHash('sha256').update(JSON.stringify([
       event.motorcycleId.toLowerCase(), event.kind, event.category,
       event.description, event.amountCop, occurredAt,
+      ...(event.partType ? [event.partType, event.partName, event.partPosition,
+        event.reviewDueAt && new Date(event.reviewDueAt).toISOString(), event.reviewKilometers] : []),
     ])).digest('hex');
     const { rows: [inserted] } = await client.query<{ id: string }>(
       `INSERT INTO vehicle_events
@@ -76,6 +78,9 @@ export class PostgresVehicleEventStore implements VehicleEventStore {
         event.description, event.amountCop, occurredAt, fingerprint],
     );
     if (inserted) {
+      if (event.partType) {
+        await this.savePartReview(client, event, inserted.id, motorcycle.odometer_km);
+      }
       await client.query('INSERT INTO notification_outbox(event_id) VALUES ($1)', [inserted.id]);
       await client.query(`INSERT INTO projection_outbox(id,kind,payload)
         SELECT gen_random_uuid(),'analytics',jsonb_build_object(
@@ -95,5 +100,24 @@ export class PostgresVehicleEventStore implements VehicleEventStore {
       return { status: 'replayed', eventId: previous.id };
     }
     return { status: 'conflict' };
+  }
+
+  private async savePartReview(client: TransactionClient, event: VehicleEventInput, id: string, odometer: number) {
+    const label = event.partName ?? event.partType!;
+    const key = JSON.stringify([event.partType, event.partName?.normalize('NFC').toLowerCase().replace(/\s+/g, ' '), event.partPosition]);
+    const parameters = [event.motorcycleId, key, event.occurredAt];
+    const { rows: [newer] } = await client.query(
+      'SELECT 1 FROM part_reviews WHERE motorcycle_id=$1 AND part_key=$2 AND occurred_at>$3 LIMIT 1',
+      parameters,
+    );
+    if (!newer) {
+      await client.query(`UPDATE part_reviews SET status='REPLACED'
+        WHERE motorcycle_id=$1 AND part_key=$2 AND occurred_at<=$3 AND status='PENDING'`, parameters);
+    }
+    const status = newer ? 'REPLACED' : event.reviewDueAt || event.reviewKilometers ? 'PENDING' : 'UNSCHEDULED';
+    await client.query(`INSERT INTO part_reviews
+      (event_id,motorcycle_id,part_key,part_label,part_position,due_at,kilometers,mileage_reached_at,status,occurred_at)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,CASE WHEN $7::integer <= $8::integer THEN clock_timestamp() END,$9,$10)`,
+    [id,event.motorcycleId,key,label,event.partPosition,event.reviewDueAt,event.reviewKilometers,odometer,status,event.occurredAt]);
   }
 }
