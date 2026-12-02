@@ -10,7 +10,10 @@
     },
     "plugins": [
       "expo-secure-store",
-      "expo-document-picker"
+      "expo-document-picker",
+      ["expo-location", {
+        "locationWhenInUsePermission": "MotoSys usa tu ubicación cuando buscas talleres cercanos."
+      }]
     ],
     "icon": "./assets/motosys.png"
   }

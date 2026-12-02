@@ -1,0 +1,14 @@
+{
+  "attempts": 1000,
+  "sources": 100,
+  "workers": 4,
+  "statuses": {
+    "201": 1000
+  },
+  "stored": {
+    "total": 1000,
+    "unique": 1000
+  },
+  "control_11th": 429,
+  "elapsed_seconds": 13.89
+}

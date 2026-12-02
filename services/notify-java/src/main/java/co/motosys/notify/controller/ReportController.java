@@ -39,8 +39,11 @@ public class ReportController {
     public DeferredResult<ResponseEntity<byte[]>> report(
             @RequestHeader(value="Authorization", required=false) String auth, @PathVariable Format format) {
         var user = access.authenticate(auth);
-        return render(format, "notifications", () -> notifications.forUser(user.id()).stream()
-                .filter(row -> access.canRead(user, UUID.fromString(row.motorcycleId()))).toList());
+        return render(format, "notifications", () -> {
+            var rows = notifications.forUser(user.id());
+            var readable = access.readableMotorcycles(user, rows.stream().map(NotificationStore.Notice::motorcycleId).toList());
+            return rows.stream().filter(row -> readable.contains(UUID.fromString(row.motorcycleId()))).toList();
+        });
     }
 
     @GetMapping("/motorcycles/{motorcycleId}/{format}")

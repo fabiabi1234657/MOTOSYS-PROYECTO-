@@ -162,3 +162,37 @@ def test_admin_benchmark_over_http():
         result = outcome.json()
         assert result["matching_predictions"]
         print("Benchmark:", result)
+def test_monthly_expenses_apply_requested_kind_to_clickhouse():
+    from asyncio import run
+    from datetime import date
+    from types import SimpleNamespace
+
+    from app.data import monthly
+
+    async def query(sql, **bindings):
+        assert 'AND kind = {kind:String}' in sql
+        assert bindings['kind'] == 'EXPENSE'
+        assert bindings['ids'] == ['motorcycle-in-scope']
+        return [{'bucket': 'combustible', 'total_cop': 35000, 'events': 1}]
+
+    result = run(monthly(SimpleNamespace(query=query), ['motorcycle-in-scope'], 'category',
+                         date(2026, 12, 1), date(2027, 1, 1), 'EXPENSE'))
+    assert result[0]['total_cop'] == 35000
+
+def test_two_recommendations_wait_for_the_same_worker():
+    import asyncio
+    import time
+    from types import SimpleNamespace
+
+    from app.main import run_ml
+
+    async def run():
+        state = SimpleNamespace(ml_gate=asyncio.Semaphore(1))
+
+        def predict(value):
+            time.sleep(0.25)
+            return value
+
+        return await asyncio.gather(run_ml(state, predict, "first"), run_ml(state, predict, "second"))
+
+    assert asyncio.run(run()) == ["first", "second"]

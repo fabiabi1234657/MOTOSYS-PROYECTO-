@@ -58,7 +58,7 @@ for error in (RedisError, asyncpg.PostgresError, OSError, TimeoutError):
 
 async def run_ml(state, function, *args):
     try:
-        await asyncio.wait_for(state.ml_gate.acquire(), timeout=0.1)
+        await asyncio.wait_for(state.ml_gate.acquire(), timeout=3.0)
     except TimeoutError:
         raise HTTPException(503, "El ejecutor ML está ocupado.") from None
     task = asyncio.create_task(asyncio.to_thread(function, *args))
@@ -150,14 +150,15 @@ async def tco(request: Request, motorcycle_id: UUID, account: Account):
 
 @app.get("/analytics/monthly", response_model=list[MonthlyRow])
 async def monthly_report(request: Request, account: Account, dimension: Literal["category", "make", "workshop"],
-                         since: date | None = None, until: date | None = None):
+                         since: date | None = None, until: date | None = None,
+                         kind: Literal["EXPENSE", "MAINTENANCE"] | None = None):
     until = until or date.today() + timedelta(days=1)
     since = since or until - timedelta(days=365)
     if not 0 < (until - since).days <= 731:
         raise HTTPException(422, "La ventana debe estar entre 1 y 731 días.")
     state = request.app.state
     ids = await vehicles_in_scope(state.pg, account)
-    return await monthly(state.olap, ids, dimension, since, until)
+    return await monthly(state.olap, ids, dimension, since, until, kind)
 
 
 @app.get("/analytics/motorcycles/{motorcycle_id}/maintenance", response_model=MaintenanceCounts)

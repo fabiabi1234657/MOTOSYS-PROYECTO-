@@ -3,8 +3,9 @@
 | Motor | Entidad o clave | Campos y controles | Uso |
 | --- | --- | --- | --- |
 | PostgreSQL | users | id UUID PK, email normalizado único, password_hash opcional, role, workshop_id según rol, totp_secret cifrado, session_version | Identidad y revocación |
-| PostgreSQL | workshops, workshop_products | Taller UUID, document_id único, producto identificado por workshop_id y SKU normalizado | Organización y catálogo |
-| PostgreSQL | motorcycles | id UUID PK, owner_id, workshop_id opcional, placa normalizada única, marca, modelo, odometer_km entero no negativo | Vehículo y ámbito actual |
+| PostgreSQL | workshops | Taller UUID, document_id único, directory_profile JSONB, directory_status, verified_brand, verification_evidence y reviewed_at | Organización, ficha, publicación y acreditación |
+| PostgreSQL | workshop_products | Clave por workshop_id y SKU normalizado, directory_listing JSONB con fabricante, origen, disponibilidad, garantía y compatibilidades, stock_updated_at | Catálogo y disponibilidad |
+| PostgreSQL | motorcycles | id UUID PK, owner_id, workshop_id opcional, placa normalizada única, marca, modelo, model_year opcional y odometer_km entero no negativo | Vehículo, compatibilidad y ámbito actual |
 | PostgreSQL | vehicle_events | id, moto, actor, tipo, categoría, descripción, COP, occurred_at, clave idempotente y hash del contenido | Historial y datos de origen |
 | PostgreSQL | service_invoices | id, taller, moto, serie, consecutivo, importe y timestamp. Unicidad por taller, serie y número | Facturación |
 | PostgreSQL | user_documents, oidc_identities | Documento único por tipo, jurisdicción y número. Identidad federada por emisor y sujeto | Identificadores |

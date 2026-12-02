@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import {
-  Controller, Get, Post, Patch, Delete, Body, Req, Res, Module, HttpException,
+  Controller, Get, Post, Patch, Delete, Body, Req, Res, Module, HttpCode, HttpException,
 } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import pg from 'pg';
@@ -17,6 +17,8 @@ import { catalogHandlers, enqueue } from './catalog.mjs';
 import { passwordResetHandlers } from './password-reset.mjs';
 import { TcoPool, tcoInput } from './tco-pool.mjs';
 import { openapi } from './openapi.mjs';
+import { createPartReviews, partFields } from './part-reviews.mjs';
+import { createWorkshopDirectory, directoryHandlers } from './workshop-directory.mjs';
 import { PasswordPolicy } from './domain/password-policy.ts';
 import { canAccessMotorcycle } from './domain/access.ts';
 import { RegisterVehicleEvent } from './application/use-cases/register-vehicle-event.ts';
@@ -25,6 +27,8 @@ import { PostgresVehicleEventStore } from './infrastructure/adapters/out/postgre
 const { DATABASE_URL, REDIS_URL } = process.env;
 if (!DATABASE_URL || !REDIS_URL) throw new Error('DATABASE_URL y REDIS_URL son obligatorios.');
 const db = new pg.Pool({ connectionString: DATABASE_URL, max: 8, connectionTimeoutMillis: 3000 });
+await db.query(createPartReviews);
+await db.query(createWorkshopDirectory);
 const redis = createClient({ url: REDIS_URL, disableOfflineQueue: true });
 redis.on('error', () => process.stderr.write('Redis no disponible.\n'));
 await redis.connect();
@@ -158,10 +162,16 @@ async function listEvents(motorcycleId) {
     cacheMetrics.latencyMs += performance.now() - start;
   }
   const { rows: events } = await db.query(
-    `SELECT id, kind, category, description, amount_cop, occurred_at
-     FROM vehicle_events WHERE motorcycle_id=$1 ORDER BY occurred_at DESC, id DESC LIMIT 100`,
+    `SELECT e.id, e.kind, e.category, e.description, e.amount_cop, e.occurred_at,
+       p.part_label, p.part_position, p.due_at, p.kilometers
+     FROM vehicle_events e LEFT JOIN part_reviews p ON p.event_id=e.id
+     WHERE e.motorcycle_id=$1 ORDER BY e.occurred_at DESC, e.id DESC LIMIT 100`,
     [motorcycleId],
   );
+  for (const event of events) {
+    if (event.part_label !== null) continue;
+    for (const key of ['part_label', 'part_position', 'due_at', 'kilometers']) delete event[key];
+  }
   if (version !== undefined) {
     try {
       await redis.eval(
@@ -259,8 +269,15 @@ class CoreController {
   }
 
   async logout(req, res) {
-    const { key } = await authenticate(req);
-    await redis.del(key);
+    try {
+      const { key } = await authenticate(req);
+      await redis.del(key);
+    } catch (error) {
+      const csrfValid = matched(cookie(req, '__Host-motosys-csrf'), req.headers['x-csrf-token']);
+      if (req.headers.authorization || !csrfValid || !(error instanceof HttpException) || error.getStatus() !== 401) {
+        throw error;
+      }
+    }
     for (const name of ['__Host-motosys', '__Host-motosys-csrf']) {
       res.clearCookie(name, { secure: true, sameSite: 'lax', path: '/' });
     }
@@ -280,7 +297,14 @@ class CoreController {
       kind: z.enum(['MAINTENANCE','EXPENSE']), category: z.string().trim().min(1).max(80),
       description: z.string().trim().min(1).max(500), amountCop: z.int().min(0),
       occurredAt: z.iso.datetime({ offset: true }),
+      ...partFields,
     }), body);
+    if (event.partType ? (
+      event.kind !== 'MAINTENANCE' || !event.partPosition || (event.partType === 'Otra pieza') !== Boolean(event.partName)
+      || (event.reviewDueAt && Date.parse(event.reviewDueAt) <= Date.parse(event.occurredAt))
+    ) : Boolean(event.partName || event.partPosition || event.reviewDueAt || event.reviewKilometers)) {
+      throw failure(400, 'Revisa la pieza, su posición y los límites de revisión.');
+    }
     const motorcycleId = validate(id, req.params.motorcycleId).toLowerCase();
     const idempotencyKey = validate(z.string().regex(/^[\w-]{1,128}$/), req.headers['idempotency-key']);
     const result = await registerEvent.execute(account, { ...event, motorcycleId, idempotencyKey });
@@ -304,7 +328,7 @@ class CoreController {
   }
 }
 
-Object.assign(CoreController.prototype, catalog, {
+Object.assign(CoreController.prototype, catalog, directoryHandlers({ db, authenticate, validate, failure }), {
   requestPasswordReset: recovery.request,
   confirmPasswordReset: recovery.confirm,
 });
@@ -315,6 +339,14 @@ const routes = [
   [Post('auth/password-reset/confirm'), 'confirmPasswordReset', [Body(), Req()]],
   [Get('workshops'), 'listWorkshops', [Req()]],
   [Post('workshops'), 'createWorkshop', [Body(), Req()]],
+  [Post('directory/search'), 'searchDirectory', [Body(), Req()]],
+  [Get('workshops/:workshopId/directory'), 'directoryProfile', [Req()]],
+  [Patch('workshops/:workshopId/directory'), 'saveDirectoryProfile', [Body(), Req()]],
+  [Get('workshops/:workshopId/inventory'), 'directoryInventory', [Req()]],
+  [Patch('workshops/:workshopId/inventory'), 'saveDirectoryListing', [Body(), Req()]],
+  [Patch('workshops/:workshopId/stock'), 'updateDirectoryStock', [Body(), Req()]],
+  [Get('admin/directory'), 'directoryInbox', [Req()]],
+  [Patch('admin/directory/:workshopId'), 'reviewDirectoryProfile', [Body(), Req()]],
   [Get('workshops/:workshopId/products'), 'listProducts', [Req()]],
   [Post('workshops/:workshopId/products'), 'createProduct', [Body(), Req()]],
   [Get('motorcycles'), 'listMotorcycles', [Req()]],
@@ -345,9 +377,14 @@ for (const [route, name, parameters] of routes) {
   parameters.forEach((decorator, index) => decorator(CoreController.prototype, name, index));
   route(CoreController.prototype, name, Object.getOwnPropertyDescriptor(CoreController.prototype, name));
 }
+HttpCode(200)(CoreController.prototype, 'searchDirectory',
+  Object.getOwnPropertyDescriptor(CoreController.prototype, 'searchDirectory'));
 class CoreModule {}
 Module({ controllers: [CoreController] })(CoreModule);
 const app = await NestFactory.create(CoreModule);
+if (process.env.TRUSTED_PROXY_IP) {
+  app.set('trust proxy', process.env.TRUSTED_PROXY_IP);
+}
 await app.listen(Number(process.env.PORT ?? 3000), process.env.HOST ?? '127.0.0.1');
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.once(signal, async () => {

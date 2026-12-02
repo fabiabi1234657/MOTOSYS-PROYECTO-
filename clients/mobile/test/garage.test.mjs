@@ -1,10 +1,23 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { panels, prepare } from '../../shared/features.ts';
-import { canAutoRun, optionLabel, loadBikeInsights, missingContext, operationValues, resultFields, shortcuts } from '../../shared/garage.ts';
+import { colombianDate, documentDownload, documentName, monthlyExpenses, shiftMonth, canAutoRun, optionLabel, loadBikeInsights, missingContext, operationValues, resultFields, shortcuts } from '../../shared/garage.ts';
 
 const motorcycleId = '12345678-1234-4321-9876-123456789abc';
 const workshopId = '02345678-1234-4321-9876-123456789abc';
+
+test('part review travels with the maintenance event and validates its limits', () => {
+  const action = panels[0].actions.find(item => item.id === 'part');
+  const values = { motorcycleId, partType: 'Llanta', partPosition: 'Trasera', amountCop: '95000',
+    occurredAt: '2026-01-12', reviewDueAt: '2026-02-12', reviewKilometers: '12000' };
+  const request = prepare(action, values);
+  assert.deepEqual(request.errors, {});
+  assert.equal(request.body.kind, 'MAINTENANCE');
+  assert.equal(request.body.reviewDueAt, '2026-02-12T05:00:00.000Z');
+  assert.equal(request.body.reviewKilometers, 12000);
+  assert.match(prepare(action, { ...values, reviewDueAt: '2026-02-30' }).errors.reviewDueAt, /fecha válida/);
+  assert.ok(prepare(action, { ...values, partType: 'Otra pieza' }).errors.partName);
+});
 
 test('quick actions use the active motorcycle and produce valid event requests', () => {
   for (const item of shortcuts.filter(shortcut => shortcut.action === 'event')) {
@@ -63,4 +76,38 @@ test('Spanish option labels preserve unknown options', () => {
   assert.equal(optionLabel('workshop'), 'Taller');
   assert.equal(optionLabel('WORKSHOP_ADMIN'), 'Administrador de taller');
   assert.equal(optionLabel('otro'), 'otro');
+});
+
+test('the default business date stays on the Colombian day after UTC midnight', () => {
+  assert.equal(colombianDate(new Date('2026-12-02T00:30:00Z')), '2026-12-01');
+  assert.equal(shiftMonth('2026-12', 1), '2027-01');
+});
+
+test('document cards derive a scoped download URL without exposing the ID', () => {
+  const document = { id: 'archivo', fileHash: 'abc' };
+  assert.equal(documentDownload(motorcycleId, document), '/api/notify/documents/' + motorcycleId + '/archivo');
+  assert.equal(documentDownload('', document), '');
+  assert.equal(documentDownload(motorcycleId, { id: 'una-moto' }), '');
+});
+
+test('monthly chart queries scoped expense rows and sorts categories by amount', async () => {
+  const rows = await monthlyExpenses(async path => {
+    const query = new URL(path, 'https://motosys.example.invalid').searchParams;
+    assert.equal(query.get('kind'), 'EXPENSE');
+    assert.equal(query.get('since'), '2026-12-01');
+    assert.equal(query.get('until'), '2027-01-01');
+    return [{ bucket: 'otros', total_cop: 100 }, { bucket: 'combustible', total_cop: 300 }];
+  }, '2026-12');
+  assert.deepEqual(rows.map(row => row.category), ['combustible', 'otros']);
+});
+
+test('document cards show the original name and size while hiding the hash', () => {
+  const record = { id: 'prueba', fileName: 'Póliza 2026.pdf', fileHash: 'interno', size: 2048, createdAt: '2026-12-02T17:00:00Z' };
+  assert.equal(documentName(record), 'Póliza 2026.pdf');
+  assert.equal(documentName({ fileName: '../foto.jpg' }), 'documento.bin');
+  assert.equal(documentName({ fileHash: 'legacy' }), 'documento.bin');
+  assert.equal(documentDownload(motorcycleId, { id: 'prueba', fileName: record.fileName }), '/api/notify/documents/' + motorcycleId + '/prueba');
+  const fields = resultFields(record);
+  assert.equal(fields.some(field => field.value === 'interno'), false);
+  assert.equal(fields.find(field => field.label === 'Tamaño')?.value, '2 KiB');
 });

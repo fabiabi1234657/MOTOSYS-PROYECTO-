@@ -1,3 +1,6 @@
+import { bikeCredit, bikeImage, licenseUrl, panelIcon } from '../shared/moto-visuals';
+import type { BikeImage, MotoIconName } from '../shared/moto-visuals';
+import { bikeImages, motoIcons } from './moto-visuals';
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { AccessibilityInfo, Alert, Animated, BackHandler, Easing, Image, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, View } from 'react-native';
 import { initialWindowMetrics, SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -14,8 +17,10 @@ import { JetBrainsMono_400Regular } from '@expo-google-fonts/jetbrains-mono';
 import { ApiError, createApi, serverOrigin } from '../shared/api.ts';
 import type { Account, Api, Session } from '../shared/api.ts';
 import { accountPanels, prepare } from '../shared/features.ts';
+import { WorkshopDirectory } from './workshop-directory.tsx';
+import { workshopProfileDefaults } from '../shared/workshop-directory.ts';
 import type { Action, Field } from '../shared/features.ts';
-import { canAutoRun, optionLabel, availability, catalogChoices, distance, fixedContext, loadBikeInsights, missingContext, operationValues, otherModel, pesos, readableDate, recommendationSource, resultFields, shortcuts, showRegistrationField, predictionStatus } from '../shared/garage.ts';
+import { colombianDate, documentDownload, documentName, monthlyExpenses, monthTitle, shiftMonth, canAutoRun, optionLabel, availability, catalogChoices, distance, fixedContext, loadBikeInsights, missingContext, oilReviewSuggestion, operationValues, otherModel, pesos, readableDate, recommendationSource, resultFields, shortcuts, showRegistrationField, predictionStatus } from '../shared/garage.ts';
 import type { Bike, BikeInsights, CatalogModel, Workshop } from '../shared/garage.ts';
 import { replay } from './offline';
 import type { Pending } from './offline';
@@ -30,13 +35,22 @@ const access: Record<Mode, string> = {
   reset: 'Cambiar contraseña', oidc: 'Completar acceso federado',
 };
 const prefs = 'motosys.origin';
-const sections: Record<string, { label: string; icon: string }> = {
-  vehicles: { label: 'Garaje', icon: '⌂' },
-  documents: { label: 'Alertas', icon: '◇' },
-  analytics: { label: 'Datos', icon: '▥' },
-  workshop: { label: 'Taller', icon: '⚙' },
-  admin: { label: 'Admin', icon: '◈' },
-  account: { label: 'Cuenta', icon: '○' },
+const dailyShortcuts = [
+  ...shortcuts.filter(item => item.id !== 'oil'),
+  { id: 'maintenance', action: 'event', label: 'Registrar mantenimiento', values: { kind: 'MAINTENANCE' } },
+  { id: 'expense', action: 'event', label: 'Registrar otro gasto', values: { kind: 'EXPENSE' } },
+] as const;
+
+type GarageView = 'home' | 'fleet' | 'motorcycle';
+
+const sections: Record<string, { label: string }> = {
+  vehicles: { label: 'Garaje' },
+  documents: { label: 'Alertas' },
+  analytics: { label: 'Datos' },
+  directory: { label: 'Talleres' },
+  workshop: { label: 'Taller' },
+  admin: { label: 'Admin' },
+  account: { label: 'Cuenta' },
 };
 
 const MotionContext = createContext(false);
@@ -106,13 +120,14 @@ function ConnectionBadge({ online, queued }: Readonly<{ online: boolean; queued:
   );
 }
 
-function Row({ label, detail, selected, onPress }: Readonly<{
-  label: string; detail?: string; selected?: boolean; onPress: () => void;
+function Row({ label, detail, selected, image, onPress }: Readonly<{
+  label: string; detail?: string; selected?: boolean; image?: BikeImage; onPress: () => void;
 }>) {
   return (
     <Pressable accessibilityRole="button" accessibilityState={{ selected }} onPress={onPress}
       android_ripple={{ color: '#E9DCC1' }}
       style={({ pressed }) => [s.row, selected && s.selectedRow, pressed && s.pressed]}>
+      {image && <Image source={bikeImages[image]} style={s.bikeThumbnail} accessible={false} />}
       <View style={s.rowCopy}>
         <Text style={s.label}>{label}</Text>
         {detail && <Text style={s.muted}>{detail}</Text>}
@@ -122,8 +137,8 @@ function Row({ label, detail, selected, onPress }: Readonly<{
   );
 }
 
-type ButtonProps = Readonly<{ label: string; onPress: () => void; prominent?: boolean; disabled?: boolean }>;
-function Button({ label, onPress, prominent = false, disabled = false }: ButtonProps) {
+type ButtonProps = Readonly<{ icon?: MotoIconName; label: string; onPress: () => void; prominent?: boolean; disabled?: boolean }>;
+function Button({ label, icon, onPress, prominent = false, disabled = false }: ButtonProps) {
   const motion = useContext(MotionContext);
   const scale = useRef(new Animated.Value(1)).current;
   useEffect(() => {
@@ -151,7 +166,10 @@ function Button({ label, onPress, prominent = false, disabled = false }: ButtonP
         onPressOut={() => animate(1)}
         style={({ pressed }) => [s.button, prominent && s.primary, pressed && s.pressed, disabled && s.disabled]}
       >
-        <Text style={s.buttonText}>{label}</Text>
+        <View style={s.iconLabel}>
+          {icon && <Image source={motoIcons[icon]} style={s.motoIcon} accessible={false} />}
+          <Text style={s.buttonText}>{label}</Text>
+        </View>
       </Pressable>
     </Animated.View>
   );
@@ -250,9 +268,12 @@ function MobileApp() {
   const [online, setOnline] = useState(true);
   const [screen, setScreen] = useState('vehicles');
   const [choice, setChoice] = useState('');
+  const [garageView, setGarageView] = useState<GarageView>('home');
+  const [managedId, setManagedId] = useState('');
   const [showServer, setShowServer] = useState(false);
   const [showTotp, setShowTotp] = useState(false);
   const [bikes, setBikes] = useState<Bike[]>([]);
+  const [loadedGarageKey, setLoadedGarageKey] = useState('');
   const [bike, setBike] = useState('');
   const [catalog, setCatalog] = useState<CatalogModel[]>([]);
   const [workshops, setWorkshops] = useState<Workshop[]>([]);
@@ -261,6 +282,7 @@ function MobileApp() {
   const [insights, setInsights] = useState<BikeInsights>();
   const [insightRevision, setInsightRevision] = useState(0);
   const [pending, setPending] = useState<Pending[]>([]);
+  const [editing, setEditing] = useState<Pending>();
   const [result, setResult] = useState<unknown>();
   const lock = useRef(false);
   const serial = useRef(Promise.resolve());
@@ -332,6 +354,7 @@ function MobileApp() {
   async function refreshBikes() {
     const rows = await api<Bike[]>('/api/core/motorcycles');
     setBikes(rows);
+    setLoadedGarageKey(queueKey);
     setBike(previous => (rows.some(x => x.id === previous) ? previous : rows[0]?.id ?? ''));
     if (queueKey) {
       await AsyncStorage.setItem(queueKey + '.vehicles', JSON.stringify(rows));
@@ -497,12 +520,17 @@ function MobileApp() {
 
   async function handleLogout() {
     await guarded(async () => {
-      if (online) {
-        await api('/api/core/auth/logout', 'POST');
+      try {
+        if (online) {
+          await api('/api/core/auth/logout', 'POST');
+        }
+      } catch {
+        // The queue is stored separately and remains available after signing in again.
       }
       await SecureStore.deleteItemAsync('motosys.session');
       setSession(undefined);
       setBikes([]);
+      setLoadedGarageKey('');
       setBike('');
       setWorkshops([]);
       setWorkshop('');
@@ -513,7 +541,9 @@ function MobileApp() {
     });
   }
 
-  function navigate(next: string, action = '', preset = '') {
+  function navigate(next: string, action = '', preset = '', view: GarageView = 'home') {
+    setGarageView(view);
+    setEditing(undefined);
     setShortcut(preset);
     setScreen(next);
     setChoice(action);
@@ -521,19 +551,68 @@ function MobileApp() {
     setStatus('');
   }
 
+  function openFleet() {
+    setManagedId('');
+    navigate('vehicles', '', '', 'fleet');
+  }
+
+  function openManagedMotorcycle(id: string) {
+    setManagedId(id);
+    navigate('vehicles', '', '', 'motorcycle');
+  }
+
+  function goBack() {
+    if (editing) {
+      navigate('account');
+    } else if (shortcut === 'expense') {
+      navigate('vehicles', 'history');
+    } else if (garageView === 'motorcycle' && choice) {
+      openManagedMotorcycle(managedId);
+    } else if (garageView === 'motorcycle') {
+      openFleet();
+    } else if (garageView === 'fleet' && choice) {
+      openFleet();
+    } else {
+      navigate(choice ? screen : 'vehicles');
+    }
+  }
+
+  function discardPending(entry: Pending) {
+    Alert.alert('Descartar registro', 'Se eliminará de esta cola local.', [
+      { text: 'Cancelar', style: 'cancel' },
+      { text: 'Descartar', style: 'destructive', onPress: () => void guarded(() => enqueue(async () => {
+        const saved = JSON.parse((await AsyncStorage.getItem(queueKey)) ?? '[]') as Pending[];
+        const next = saved.filter(item => item.key !== entry.key);
+        await AsyncStorage.setItem(queueKey, JSON.stringify(next));
+        setPending(next);
+      })) },
+    ]);
+  }
+
+  function editPending(entry: Pending) {
+    const motorcycle = bikes.find(item => entry.path === '/api/core/motorcycles/' + item.id + '/events');
+    if (!motorcycle) {
+      setStatus('La motocicleta ya no está disponible para corregir este registro.');
+      return;
+    }
+    navigate('vehicles', 'partType' in entry.body ? 'part' : 'event');
+    setBike(motorcycle.id);
+    setEditing(entry);
+  }
+
   useEffect(() => {
-    if (!session || (!choice && screen === 'vehicles')) {
+    if (!session || (!choice && screen === 'vehicles' && garageView === 'home')) {
       return;
     }
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
       if (lock.current) {
         return true;
       }
-      navigate(choice ? screen : 'vehicles');
+      goBack();
       return true;
     });
     return () => subscription.remove();
-  }, [session, choice, screen]);
+  }, [session, choice, screen, garageView, managedId, editing, shortcut]);
 
   if (!fonts && !fontError) {
     return <View style={s.shell}><Text accessibilityLiveRegion="polite">Cargando MotoSys…</Text></View>;
@@ -589,12 +668,21 @@ function MobileApp() {
 
   const panels = accountPanels(session.account);
   const panel = panels.find(item => item.id === screen) ?? panels[0];
-  const action = panel.actions.find(item => item.id === choice);
-  const activeShortcut = shortcuts.find(item => item.id === shortcut);
+  const garageLoaded = Boolean(queueKey) && loadedGarageKey === queueKey;
+  const emptyGarage = garageLoaded && bikes.length === 0;
+  const canRegisterBike = panels.find(item => item.id === 'vehicles')?.actions.some(item => item.id === 'create');
+  const actions = panel.actions.filter(item => !emptyGarage || !item.fields?.some(field => field.name === 'motorcycleId'));
+  const action = actions.find(item => item.id === choice);
+  const activeShortcut = dailyShortcuts.find(item => item.id === shortcut);
   const activeBike = bikes.find(item => item.id === bike);
+  const managedBike = bikes.find(item => item.id === managedId);
+  const operationBike = garageView === 'motorcycle' ? managedBike?.id ?? '' : bike;
+  const editDefaults: Record<string, string> = action?.id === 'edit' && managedBike
+    ? { plate: managedBike.plate, make: managedBike.make, model: managedBike.model,
+      modelYear: managedBike.model_year?.toString() ?? '' }
+    : {};
   const needsBike = action?.fields?.some(field => field.name === 'motorcycleId');
   const showWorkshop = panel.id === 'workshop' || panel.id === 'admin';
-  const canRegisterBike = panel.actions.some(item => item.id === 'create');
 
   return (
     <KeyboardAvoidingView style={[s.app, { paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right }]} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
@@ -606,26 +694,19 @@ function MobileApp() {
         </View>
         <ConnectionBadge online={online} queued={pending.length} />
       </View>
-      <ScrollView key={[screen, choice, shortcut].join(':')} contentContainerStyle={s.content} keyboardShouldPersistTaps="handled">
+      <ScrollView key={[screen, choice, shortcut, garageView, managedId].join(':')} contentContainerStyle={s.content} keyboardShouldPersistTaps="handled">
         <ScreenTransition>
           {screen === 'account' && (
-            <>
-              <Text style={s.title} accessibilityRole="header">Mi cuenta</Text>
-              <View style={s.card}>
-                <Text style={s.subtitle}>{roles[session.account.role]}</Text>
-                <Text style={s.muted}>{pending.length} registros pendientes de sincronización</Text>
-                {pending.filter(row => row.issue).map(row => (
-                  <Text style={s.error} key={row.key}>{row.issue} · Registro retenido</Text>
-                ))}
-                <Button label="Cerrar sesión" disabled={busy} onPress={() => void handleLogout()} />
-              </View>
-            </>
+            <AccountScreen role={roles[session.account.role]} pending={pending} online={online} base={base}
+              busy={busy} onEdit={editPending} onDiscard={discardPending} onLogout={() => void handleLogout()} />
           )}
           {screen !== 'account' && action && (
             <>
-              <Row label={'Volver a ' + sections[panel.id].label} onPress={() => { if (!lock.current) { navigate(panel.id); } }} />
+              <Row label="Volver" onPress={() => { if (!lock.current) { goBack(); } }} />
               <Text style={s.title} accessibilityRole="header">{activeShortcut?.label ?? action.label}</Text>
-              {needsBike && bikes.length > 0 && (
+              {action.id === 'history' && <Button icon="fuel" label="Registrar otro gasto"
+                disabled={busy} onPress={() => navigate('vehicles', 'event', 'expense')} />}
+              {needsBike && !editing && garageView === 'home' && bikes.length > 0 && (
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.chips}>
                   {bikes.map(item => <Row key={item.id} label={item.plate} selected={bike === item.id}
                     onPress={() => { if (!lock.current) { setBike(item.id); setResult(undefined); setStatus(''); } }} />)}
@@ -639,17 +720,19 @@ function MobileApp() {
               )}
               <View style={s.card}>
                 <Operation
-                  key={[action.id, bike, workshop, shortcut].join(':')}
+                  key={[action.id, operationBike, workshop, shortcut, editing?.key].join(':')}
                   action={action}
                   catalog={catalog}
-                  defaults={{ motorcycleId: bike, workshopId: workshop, occurredAt: new Date().toISOString().slice(0, 10), ...activeShortcut?.values }}
+                  motorcycle={bikes.find(item => item.id === operationBike)}
+                  loadProfile={action.id === 'shop-profile-save' ? id => workshopProfileDefaults(api, id) : undefined}
+                  defaults={{ motorcycleId: operationBike, workshopId: workshop, occurredAt: colombianDate(), partPosition: 'General', ...editDefaults, ...activeShortcut?.values, ...pendingDefaults(editing) }}
                   busy={busy}
                   onRun={(path, body) => guarded(async () => {
                     if (action.event && body) {
                       const entry = { key: Crypto.randomUUID(), path, body };
                       await enqueue(async () => {
                         const saved = JSON.parse((await AsyncStorage.getItem(queueKey)) ?? '[]') as Pending[];
-                        const next = [...saved, entry];
+                        const next = [...saved.filter(item => item.key !== editing?.key), entry];
                         await AsyncStorage.setItem(queueKey, JSON.stringify(next));
                         setPending(next);
                         const remaining = online
@@ -659,6 +742,9 @@ function MobileApp() {
                           })
                           : next;
                         setInsightRevision(previous => previous + 1);
+                        if (editing) {
+                          navigate('account');
+                        }
                         setStatus(remaining.some(item => item.key === entry.key) ? 'Registro pendiente de sincronización.' : 'Registro sincronizado.');
                       });
                       return;
@@ -683,33 +769,76 @@ function MobileApp() {
                     if (['create', 'edit', 'delete', 'odo'].includes(action.id)) {
                       await refreshBikes();
                     }
+                    if (emptyGarage && action.id === 'create') {
+                      navigate('vehicles');
+                    } else if (garageView !== 'home' && (action.id === 'create' || action.id === 'delete')) {
+                      openFleet();
+                    }
+                    if (garageView === 'motorcycle' && action.id === 'edit') {
+                      openManagedMotorcycle(managedId);
+                    }
                     setStatus('Operación completada.');
                   })}
                 />
               </View>
-              {result !== undefined && <ScreenTransition><Result value={result} /></ScreenTransition>}
+              {result !== undefined && <ScreenTransition>
+                <Result value={result} motorcycle={bike} busy={busy} onDownload={(path, name) => void guarded(async () => {
+                  if (!online) { throw new Error('La descarga requiere conexión.'); }
+                  const file = await FileSystem.downloadAsync(base + path, (FileSystem.cacheDirectory ?? '') + encodeURIComponent(name), {
+                    headers: { Authorization: 'Bearer ' + session.token },
+                  });
+                  if (file.status !== 200) { throw new Error('No se pudo descargar el archivo.'); }
+                  await Sharing.shareAsync(file.uri);
+                  setStatus('Archivo descargado.');
+                })} />
+              </ScreenTransition>}
             </>
           )}
-          {screen !== 'account' && !action && (
+          {screen === 'vehicles' && !action && garageView === 'home' && (
             <>
-              <Text style={s.title} accessibilityRole="header">{panel.id === 'vehicles' ? 'Mi garaje' : panel.label}</Text>
-              {panel.id === 'vehicles' && (
-                <GarageSummary bike={activeBike} insights={insights} online={online}
-                  onRegister={canRegisterBike ? () => navigate(panel.id, 'create') : undefined} />
-              )}
-              {panel.id === 'vehicles' && activeBike && (
-                <View style={s.wrap}>
-                  {shortcuts.map(item => <Button key={item.id} label={item.label} onPress={() => navigate(panel.id, item.action, item.id)} />)}
+              <Text style={s.title} accessibilityRole="header">Mi garaje</Text>
+              {emptyGarage && canRegisterBike ? (
+                <View style={s.card}>
+                  <Text style={s.subtitle} accessibilityRole="header">Agrega tu primera moto</Text>
+                  <Text style={s.muted}>Registra tu moto para llevar su kilometraje, gastos y mantenimientos en un mismo lugar.</Text>
+                  {!online && <Text style={s.muted}>Conéctate a internet para registrarla.</Text>}
+                  <Button prominent label="Registrar mi primera moto" disabled={!online || busy}
+                    onPress={() => navigate('vehicles', 'create')} />
+                </View>
+              ) : <GarageSummary bike={activeBike}
+                segment={catalog.find(item => item.make === activeBike?.make && item.model === activeBike?.model)?.segment}
+                insights={insights} online={online}
+                onFuel={() => navigate('vehicles', 'event', 'fuel')} />}
+              {activeBike && (
+                <View style={s.actionList}>
+                  <Button icon="oil" label="Registrar mantenimiento" onPress={() => navigate('vehicles', 'event', 'maintenance')} />
+                  <Row label="Registrar cambio de pieza" onPress={() => navigate('vehicles', 'part')} />
+                  <Button icon="distance" label="Actualizar km" onPress={() => navigate('vehicles', 'odo', 'distance')} />
+                  <Row label="Consultar historial" onPress={() => navigate('vehicles', 'history')} />
                 </View>
               )}
-              {panel.id === 'vehicles' && bikes.length > 1 && (
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.chips}>
-                  {bikes.map(item => <Row key={item.id} label={item.plate} detail={item.make} selected={bike === item.id}
-                    onPress={() => setBike(item.id)} />)}
-                </ScrollView>
-              )}
+              {!(emptyGarage && canRegisterBike) && <Row label="Gestionar mis motos" detail={bikes.length + (bikes.length === 1 ? ' motocicleta' : ' motocicletas')}
+                onPress={openFleet} />}
+            </>
+          )}
+          {screen === 'vehicles' && !action && garageView !== 'home' && (
+            <FleetScreen bikes={bikes} activeId={bike} motorcycle={managedBike} detail={garageView === 'motorcycle'}
+              actionIds={panel.actions.map(item => item.id)} onBack={goBack} onSelect={openManagedMotorcycle}
+              onActivate={id => { setBike(id); setStatus('Motocicleta activa actualizada.'); }}
+              onAction={id => navigate('vehicles', id, '', id === 'create' ? 'fleet' : 'motorcycle')} />
+          )}
+          {screen === 'directory' && (
+            <>
+              <Text style={s.title} accessibilityRole="header">Buscar talleres</Text>
+              <WorkshopDirectory key={bike} api={api} motorcycle={activeBike} online={online} />
+            </>
+          )}
+          {screen !== 'account' && screen !== 'vehicles' && screen !== 'directory' && !action && (
+            <>
+              <Text style={s.title} accessibilityRole="header">{panel.label}</Text>
+              {panel.id === 'analytics' && <ExpensePanel base={base} token={session.token} online={online} revision={insightRevision} />}
               <View style={s.actionList}>
-                {panel.actions.map(item => <Row key={item.id} label={item.label} onPress={() => navigate(panel.id, item.id)} />)}
+                {actions.map(item => <Row key={item.id} label={item.label} onPress={() => navigate(panel.id, item.id)} />)}
               </View>
             </>
           )}
@@ -721,7 +850,7 @@ function MobileApp() {
           <Pressable key={id} accessibilityRole="tab" accessibilityState={{ selected: screen === id, disabled: busy }}
             disabled={busy} onPress={() => navigate(id)} style={({ pressed }) => [s.tab, pressed && s.pressed]}>
             <View style={[s.tabIcon, screen === id && s.activeTab]}>
-              <Text accessible={false} style={s.icon}>{sections[id].icon}</Text>
+              <Image source={motoIcons[panelIcon(id)]} style={s.motoIcon} accessible={false} />
             </View>
             <Text style={[s.tabLabel, screen === id && s.activeTabLabel]}>{sections[id].label}</Text>
           </Pressable>
@@ -731,8 +860,105 @@ function MobileApp() {
   );
 }
 
-function GarageSummary({ bike, insights, online, onRegister }: Readonly<{
-  bike?: Bike; insights?: BikeInsights; online: boolean; onRegister?: () => void;
+function FleetScreen({ bikes, activeId, motorcycle, detail, actionIds, onBack, onSelect, onActivate, onAction }: Readonly<{
+  bikes: Bike[]; activeId: string; motorcycle?: Bike; detail: boolean; actionIds: string[];
+  onBack: () => void; onSelect: (id: string) => void; onActivate: (id: string) => void; onAction: (id: string) => void;
+}>) {
+  if (detail && motorcycle) {
+    const active = motorcycle.id === activeId;
+    return (
+      <>
+        <Row label="Volver a mis motos" onPress={onBack} />
+        <Text style={s.title} accessibilityRole="header">{motorcycle.plate}</Text>
+        <View style={s.card}>
+          <Text style={s.subtitle}>{motorcycle.make} {motorcycle.model}</Text>
+          {active && <Text style={s.muted}>Motocicleta activa</Text>}
+          {!active && <Button prominent label="Usar como moto activa" onPress={() => onActivate(motorcycle.id)} />}
+          {actionIds.includes('edit') && <Row label="Editar datos" onPress={() => onAction('edit')} />}
+        </View>
+        {actionIds.includes('delete') && <Row label="Eliminar moto" onPress={() => onAction('delete')} />}
+      </>
+    );
+  }
+  return (
+    <>
+      <Row label="Volver al garaje" onPress={onBack} />
+      <Text style={s.title} accessibilityRole="header">Gestionar mis motos</Text>
+      <View style={s.actionList}>
+        {bikes.map(item => <Row key={item.id} label={item.plate} selected={item.id === activeId}
+          detail={item.make + ' ' + item.model} onPress={() => onSelect(item.id)} />)}
+        {!bikes.length && <Text style={s.muted}>Todavía no hay motos registradas.</Text>}
+      </View>
+      {actionIds.includes('create') && <Button prominent label={bikes.length ? 'Registrar otra moto' : 'Registrar motocicleta'} onPress={() => onAction('create')} />}
+    </>
+  );
+}
+
+function AccountScreen({ role, pending, online, base, busy, onEdit, onDiscard, onLogout }: Readonly<{
+  role: string; pending: Pending[]; online: boolean; base: string; busy: boolean;
+  onEdit: (entry: Pending) => void; onDiscard: (entry: Pending) => void; onLogout: () => void;
+}>) {
+  const rejected = pending.filter(row => row.issue);
+  return (
+    <>
+      <Text style={s.title} accessibilityRole="header">Mi cuenta</Text>
+      <View style={s.card}>
+        <Text style={s.subtitle} accessibilityRole="header">Mi sesión</Text>
+        <Text style={s.label}>{role}</Text>
+      </View>
+      <View style={s.card}>
+        <Text style={s.subtitle} accessibilityRole="header">Sincronización</Text>
+        <Text style={s.muted}>{pending.length ? pending.length + ' registros en la cola' : 'Sin registros pendientes'}</Text>
+        {rejected.map(row => (
+          <View key={row.key} style={s.form}>
+            <Text style={s.error}>{row.issue} · Registro retenido</Text>
+            <View style={s.wrap}>
+              <Button label="Corregir" disabled={busy} onPress={() => onEdit(row)} />
+              <Button label="Descartar" disabled={busy} onPress={() => onDiscard(row)} />
+            </View>
+          </View>
+        ))}
+      </View>
+      <AccountConnection base={base} online={online} />
+      <Button label="Cerrar sesión" disabled={busy} onPress={onLogout} />
+    </>
+  );
+}
+
+function AccountConnection({ base, online }: Readonly<{ base: string; online: boolean }>) {
+  const [state, setState] = useState('Consultando servidor…');
+  const [attempt, retry] = useState(0);
+  useEffect(() => {
+    if (!online) {
+      setState('Teléfono sin conexión');
+      return;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6000);
+    let current = true;
+    setState('Consultando servidor…');
+    void fetch(base + '/health', { signal: controller.signal, cache: 'no-store' })
+      .then(response => {
+        if (current) { setState(response.ok ? 'Servidor disponible' : 'Servidor no disponible'); }
+      })
+      .catch(() => {
+        if (current) { setState('Servidor no disponible'); }
+      })
+      .finally(() => clearTimeout(timer));
+    return () => { current = false; clearTimeout(timer); controller.abort(); };
+  }, [base, online, attempt]);
+  return (
+    <View style={s.card}>
+      <Text style={s.subtitle} accessibilityRole="header">Conexión</Text>
+      <Text style={s.label} accessibilityLiveRegion="polite">{state}</Text>
+      <Button label="Comprobar conexión" disabled={!online || state === 'Consultando servidor…'}
+        onPress={() => retry(value => value + 1)} />
+    </View>
+  );
+}
+
+function GarageSummary({ bike, segment, insights, online, onFuel }: Readonly<{
+  bike?: Bike; segment?: string; insights?: BikeInsights; online: boolean; onFuel: () => void;
 }>) {
   const settled = Boolean(insights) || !online;
   const prediction = insights?.recommendation;
@@ -741,13 +967,14 @@ function GarageSummary({ bike, insights, online, onRegister }: Readonly<{
     <View style={s.garage}>
       <Text style={s.garageCaption}>MI MOTO</Text>
       <Text style={s.garagePlate}>{bike?.plate ?? 'Sin motocicletas'}</Text>
-      {!bike && onRegister && <Button label="Registrar motocicleta" prominent onPress={onRegister} />}
       {bike && (
         <>
           <Text style={s.garageCaption}>{bike.make} {bike.model}</Text>
           <View style={s.garageMetrics}>
             <Text style={s.garageCaption}>Odómetro actual</Text>
             <Text style={s.garageValue}>{bike.odometer_km == null ? 'No disponible' : distance(bike.odometer_km)}</Text>
+            <Button label="Registrar tanqueo" icon="fuel" prominent onPress={onFuel} />
+            <BikePortrait image={bikeImage(bike.make, bike.model, segment)} />
             <Text style={s.garageCaption}>Gasto acumulado</Text>
             <Text style={s.garageValue}>{insights?.tco ? pesos(insights.tco.tco_cop) : availability(settled)}</Text>
             <Text style={s.garageCaption}>Próximo mantenimiento estimado</Text>
@@ -762,7 +989,113 @@ function GarageSummary({ bike, insights, online, onRegister }: Readonly<{
   );
 }
 
-function Result({ value }: Readonly<{ value: unknown }>) {
+function PhotoCredit({ image, light = false }: Readonly<{ image: BikeImage; light?: boolean }>) {
+  const credit = bikeCredit(image);
+  if (!credit) { return null; }
+  const style = light ? s.photoCreditLight : s.photoCredit;
+  function open(url: string) {
+    void Linking.openURL(url).catch(() => Alert.alert('No se pudo abrir el enlace.'));
+  }
+  return <View style={s.creditLine}>
+    <Text accessibilityRole="link" style={style} onPress={() => open(credit.source)}>{credit.author}</Text>
+    <Text accessibilityRole="link" style={style} onPress={() => open(licenseUrl(credit.version))}>CC BY-SA {credit.version}</Text>
+  </View>;
+}
+
+function BikePortrait({ image }: Readonly<{ image: BikeImage }>) {
+  return (
+    <View style={s.bikePortrait}>
+      <View style={s.bikePhotoFrame}>
+        <Image source={bikeImages[image]} style={s.bikePhoto} resizeMode="contain" accessible={false} />
+      </View>
+      {bikeCredit(image) ? <PhotoCredit image={image} light /> : <Text style={s.garageCaption}>Silueta de referencia</Text>}
+    </View>
+  );
+}
+
+function pendingDefaults(entry?: Pending) {
+  if (!entry) { return {}; }
+  return Object.fromEntries(Object.entries(entry.body).map(([name, value]) => [
+    name, name === 'occurredAt' || name === 'reviewDueAt' ? String(value).slice(0, 10) : String(value),
+  ]));
+}
+
+function DocumentButton({ path, name, busy, onDownload }: Readonly<{
+  path: string; name: string; busy: boolean; onDownload: (path: string, name: string) => void;
+}>) {
+  if (!path) { return null; }
+  return <Button label="Descargar" icon="download" disabled={busy} onPress={() => onDownload(path, name)} />;
+}
+
+function ExpensePanel({ base, token, online, revision }: Readonly<{
+  base: string; token: string; online: boolean; revision: number;
+}>) {
+  const [month, setMonth] = useState(() => colombianDate().slice(0, 7));
+  const [rows, setRows] = useState<Awaited<ReturnType<typeof monthlyExpenses>>>();
+  const [attempt, retry] = useState(0);
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    setRows(undefined);
+    setError(false);
+    if (!online) { return; }
+    let active = true;
+    void monthlyExpenses(createApi(base, token), month).then(value => {
+      if (active) { setRows(value); }
+    }).catch(() => {
+      if (active) { setError(true); }
+    });
+    return () => { active = false; };
+  }, [base, token, online, revision, month, attempt]);
+  const total = rows?.reduce((sum, row) => sum + row.amount, 0) ?? 0;
+  return (
+    <View style={s.expensePanel}>
+      <View style={s.expenseHero}>
+        <Text style={s.expenseCaption} accessibilityRole="header">Gastos del mes</Text>
+        <Text style={s.expenseTotal}>{rows ? pesos(total) : '—'}</Text>
+        <View style={s.expenseMonth}>
+          <Pressable accessibilityRole="button" accessibilityLabel="Mes anterior"
+            onPress={() => setMonth(value => shiftMonth(value, -1))}
+            style={({ pressed }) => [s.expenseArrow, pressed && s.pressed]}>
+            <Text style={s.expenseArrowText}>‹</Text>
+          </Pressable>
+          <Text style={s.expensePeriod}>{monthTitle(month)}</Text>
+          <Pressable accessibilityRole="button" accessibilityLabel="Mes siguiente"
+            accessibilityState={{ disabled: month >= colombianDate().slice(0, 7) }}
+            disabled={month >= colombianDate().slice(0, 7)}
+            onPress={() => setMonth(value => shiftMonth(value, 1))}
+            style={({ pressed }) => [s.expenseArrow, pressed && s.pressed, month >= colombianDate().slice(0, 7) && s.disabled]}>
+            <Text style={s.expenseArrowText}>›</Text>
+          </Pressable>
+        </View>
+      </View>
+      <View style={s.expenseBody}>
+        {!online && <Text style={s.muted}>Conéctate para consultar gastos.</Text>}
+        {error && <View style={s.form}>
+          <Text accessibilityLiveRegion="polite" style={s.error}>No se pudieron cargar los gastos.</Text>
+          <Button label="Reintentar" onPress={() => retry(value => value + 1)} />
+        </View>}
+        {online && !rows && !error && <Text accessibilityLiveRegion="polite" style={s.muted}>Consultando gastos…</Text>}
+        {rows?.length === 0 && <Text style={s.muted}>Este mes todavía no tiene gastos registrados.</Text>}
+        {!!rows?.length && <Text style={s.label} accessibilityRole="header">Por categoría</Text>}
+      {rows?.map(row => (
+        <View key={row.category}>
+          <View style={s.expenseLabels}>
+            <Text style={s.expenseCategory}>{row.category}</Text>
+            <Text style={s.expenseAmount}>{pesos(row.amount)}</Text>
+          </View>
+          <View style={s.expenseTrack} accessible={false}>
+            <View style={[s.expenseBar, { width: `${100 * row.amount / Math.max(1, rows[0].amount)}%` }]} />
+          </View>
+        </View>
+      ))}
+      </View>
+    </View>
+  );
+}
+
+function Result({ value, motorcycle, busy, onDownload }: Readonly<{
+  value: unknown; motorcycle: string; busy: boolean; onDownload: (path: string, name: string) => void;
+}>) {
   const rows = Array.isArray(value) ? value : [value];
   if (!rows.length || value == null) {
     return <Text style={s.feedback}>Sin registros.</Text>;
@@ -776,6 +1109,7 @@ function Result({ value }: Readonly<{ value: unknown }>) {
             style={[s.resultValue, field.badge && s.badge, field.badge === 'EXPENSE' && s.expenseBadge]}>{field.value}</Text>
         </View>
       ))}
+      <DocumentButton path={documentDownload(motorcycle, item)} name={documentName(item)} busy={busy} onDownload={onDownload} />
     </View>
   ))}</View>;
 }
@@ -793,6 +1127,7 @@ function renderOperationField(
       <View key={field.name}>
         <Text style={s.label}>{field.label}</Text>
         <View style={s.wrap}>
+          {field.optional && <Button label="Sin selección" prominent={!value} onPress={() => onChangeValue('')} />}
           {field.options.map(option => (
             <Button key={option} label={optionLabel(option)} prominent={option === value} onPress={() => onChangeValue(option)} />
           ))}
@@ -822,8 +1157,8 @@ function renderOperationField(
   );
 }
 
-function CatalogPicker({ label, value, options, onPick }: Readonly<{
-  label: string; value: string; options: string[]; onPick: (value: string) => void;
+function CatalogPicker({ label, value, options, preview, onPick }: Readonly<{
+  label: string; value: string; options: string[]; preview?: (model: string) => BikeImage; onPick: (value: string) => void;
 }>) {
   const motion = useContext(MotionContext);
   const [visible, setVisible] = useState(false);
@@ -834,10 +1169,16 @@ function CatalogPicker({ label, value, options, onPick }: Readonly<{
         <View style={s.pickerShell}>
           <Button label="Cerrar" onPress={() => setVisible(false)} />
           <ScrollView contentContainerStyle={s.form}>
-            {options.map(option => <Row key={option} label={option} selected={option === value} onPress={() => {
-              onPick(option);
-              setVisible(false);
-            }} />)}
+            {options.map(option => {
+              const image = preview?.(option);
+              return <View key={option}>
+                <Row label={option} image={image} selected={option === value} onPress={() => {
+                  onPick(option);
+                  setVisible(false);
+                }} />
+                {image && <PhotoCredit image={image} />}
+              </View>;
+            })}
           </ScrollView>
         </View>
       </Modal>
@@ -846,6 +1187,8 @@ function CatalogPicker({ label, value, options, onPick }: Readonly<{
 }
 
 type OperationProps = Readonly<{
+  motorcycle?: Bike;
+  loadProfile?: (id: string) => Promise<Record<string, string>>;
   action: Action;
   catalog: CatalogModel[];
   defaults: Record<string, string>;
@@ -865,10 +1208,12 @@ function idleOperationLabel(autoRunnable: boolean, label: string) {
   return autoRunnable ? 'Actualizar datos' : label;
 }
 
-function Operation({ action, catalog, defaults, busy, onRun }: OperationProps) {
+function Operation({ action, catalog, defaults, busy, motorcycle, loadProfile, onRun }: OperationProps) {
   const [values, setValues] = useState(defaults);
+  const reviewInterval = values.partType === 'Aceite' ? oilReviewSuggestion(catalog, motorcycle) : undefined;
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [file, setFile] = useState<Picker.DocumentPickerAsset>();
+  const [profileStatus, setProfileStatus] = useState('');
 
   const [catalogMake, setCatalogMake] = useState('');
   const [catalogModel, setCatalogModel] = useState('');
@@ -886,6 +1231,19 @@ function Operation({ action, catalog, defaults, busy, onRun }: OperationProps) {
       autoRun.current(autoPath);
     }
   }, [autoPath]);
+  useEffect(() => {
+    if (!loadProfile || !defaults.workshopId) return;
+    let active = true;
+    setProfileStatus('Cargando ficha guardada…');
+    void loadProfile(defaults.workshopId).then(profile => {
+      if (!active) return;
+      setValues(previous => ({ ...profile, ...previous }));
+      setProfileStatus('');
+    }).catch(() => {
+      if (active) setProfileStatus('No se pudo cargar la ficha guardada.');
+    });
+    return () => { active = false; };
+  }, []);
 
   function submit() {
     if (contextMessage) { return; }
@@ -917,7 +1275,8 @@ function Operation({ action, catalog, defaults, busy, onRun }: OperationProps) {
           setValues(previous => ({ ...previous, make: make === otherModel ? '' : make, model: '' }));
         }} />
         {!!catalogMake && catalogMake !== otherModel && (
-          <CatalogPicker label="Modelo" value={catalogModel} options={choices.models} onPick={model => {
+          <CatalogPicker label="Modelo" value={catalogModel} options={choices.models}
+            preview={model => bikeImage(catalogMake, model, catalog.find(item => item.make === catalogMake && item.model === model)?.segment)} onPick={model => {
             setCatalogModel(model);
             setValues(previous => ({ ...previous, model: model === otherModel ? '' : model }));
           }} />
@@ -925,8 +1284,9 @@ function Operation({ action, catalog, defaults, busy, onRun }: OperationProps) {
         {(errors.make || errors.model) && <Text style={s.error}>{errors.make ?? errors.model}</Text>}
       </View>}
       {action.fields?.filter(field => !fixedContext(field.name, defaults)
+        && (field.name !== 'partName' || values.partType === 'Otra pieza')
         && (!useCatalog || showRegistrationField(field.name, catalogMake, catalogModel))).map(field =>
-        renderOperationField(
+        <View key={field.name} style={s.form}>{renderOperationField(
           field,
           values[field.name] ?? '',
           errors[field.name],
@@ -939,9 +1299,17 @@ function Operation({ action, catalog, defaults, busy, onRun }: OperationProps) {
               }
             });
           },
-        ),
+        )}
+        {field.name === 'reviewDueAt' && <Text style={s.muted}>Indica una fecha, un kilometraje o ambos. El primer límite genera el aviso.</Text>}
+        {field.name === 'compatibility' && <Text style={s.muted}>Ejemplo: Honda | CB125F | 2024; Honda | CB125F | 2025</Text>}
+        {field.name === 'reviewKilometers' && !!reviewInterval && motorcycle &&
+          <Button label={'Usar referencia de catálogo (+' + distance(reviewInterval) + ')'} onPress={() => setValues(previous => ({
+            ...previous, reviewKilometers: String(motorcycle.odometer_km + reviewInterval),
+          }))} />}
+        </View>,
       )}
       {!!contextMessage && <Text style={s.feedback}>{contextMessage}</Text>}
+      {!!profileStatus && <Text style={s.feedback} accessibilityLiveRegion="polite">{profileStatus}</Text>}
       <Button label={busy ? 'Procesando…' : idleOperationLabel(autoRunnable, action.label)}
         prominent disabled={busy || Boolean(contextMessage)} onPress={submit} />
     </View>
@@ -974,12 +1342,34 @@ const s = StyleSheet.create({
   feedback: { padding: 12, borderRadius: 12, color: ink, backgroundColor: '#EBE8DE' },
   tabBar: { backgroundColor: '#FFF', borderTopWidth: 1, borderColor: '#E5E1D7', flexDirection: 'row', paddingTop: 7, paddingHorizontal: 6 },
   tab: { flex: 1, alignItems: 'center', minHeight: 50, gap: 3 },
+  motoIcon: { width: 22, height: 22, tintColor: ink },
+  iconLabel: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
+  bikeThumbnail: { width: 76, height: 48, borderRadius: 8 },
+  bikePortrait: { alignSelf: 'stretch', minWidth: 0, marginBottom: 10, gap: 4 },
+  bikePhotoFrame: { width: '100%', aspectRatio: 1.65, maxHeight: 220, borderRadius: 12, overflow: 'hidden', backgroundColor: '#203047' },
+  bikePhoto: { ...StyleSheet.absoluteFillObject, width: '100%', height: '100%' },
+  creditLine: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 8 },
+  photoCredit: { color: '#475569', fontSize: 12, textDecorationLine: 'underline', paddingVertical: 6 },
+  photoCreditLight: { color: '#D6DEEA', fontSize: 12, textDecorationLine: 'underline', paddingVertical: 6 },
   tabIcon: { minWidth: 38, height: 29, borderRadius: 15, alignItems: 'center', justifyContent: 'center' },
   activeTab: { backgroundColor: '#F9E6BD' },
-  icon: { color: ink, fontSize: 19, lineHeight: 23 },
   tabLabel: { color: '#4B5563', fontSize: 11 },
   activeTabLabel: { color: ink, fontFamily: 'Inter_700Bold' },
   pickerShell: { flex: 1, gap: 10, padding: 20, paddingTop: 48, paddingBottom: 48, backgroundColor: '#F7F5EF' },
+  expensePanel: { backgroundColor: '#FFFFFF', borderRadius: 20, overflow: 'hidden', borderWidth: 1, borderColor: '#E4DDD0' },
+  expenseHero: { backgroundColor: ink, padding: 20, gap: 8 },
+  expenseCaption: { color: white, fontSize: 16, fontFamily: 'Inter_700Bold' },
+  expenseTotal: { color: amber, fontSize: 32, fontFamily: 'Inter_700Bold', fontVariant: ['tabular-nums'] },
+  expenseMonth: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  expenseArrow: { minWidth: 48, minHeight: 48, alignItems: 'center', justifyContent: 'center', borderRadius: 12, backgroundColor: '#26354A' },
+  expenseArrowText: { color: white, fontSize: 25 },
+  expensePeriod: { flex: 1, color: white, textAlign: 'center', textTransform: 'capitalize', fontFamily: 'Inter_700Bold' },
+  expenseBody: { padding: 20, gap: 12, minHeight: 68 },
+  expenseLabels: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', gap: 6, marginBottom: 6 },
+  expenseCategory: { flexShrink: 1, color: ink, textTransform: 'capitalize', fontSize: 15 },
+  expenseAmount: { color: ink, fontFamily: 'Inter_700Bold', fontVariant: ['tabular-nums'] },
+  expenseTrack: { backgroundColor: '#F2EAD6', height: 7, borderRadius: 4 },
+  expenseBar: { backgroundColor: '#B86A00', height: 7, borderRadius: 4 },
   resultField: { gap: 3 },
   resultValue: { color: ink, fontFamily: 'Inter_400Regular', fontSize: 15 },
   brand: { color: ink, fontSize: 28, fontFamily: 'Inter_700Bold' },

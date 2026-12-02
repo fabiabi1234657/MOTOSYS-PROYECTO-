@@ -8,6 +8,9 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.HexFormat;
 import java.util.UUID;
+import java.util.List;
+import java.util.Set;
+import java.util.HashSet;
 import org.springframework.dao.EmptyResultDataAccessException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.HttpStatus;
@@ -64,28 +67,41 @@ public class AccessService {
                     (rs, index) -> new Scope(rs.getObject("owner_id", UUID.class),
                             rs.getObject("workshop_id", UUID.class), rs.getInt("odometer_km")), motorcycle);
             if (scope == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
-            boolean allowed = switch (account.role()) {
-                case "SUPER_ADMIN" -> true;
-                case "WORKSHOP_ADMIN" -> account.workshopId() != null && account.workshopId().equals(scope.workshopId());
-                case "RIDER" -> account.id().equals(scope.ownerId());
-                default -> false;
-            };
-            if (!allowed) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+            if (!allows(account, scope.ownerId(), scope.workshopId())) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
             return scope.kilometers();
         } catch (EmptyResultDataAccessException exception) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         }
     }
 
-    public boolean canRead(Account account, UUID motorcycle) {
-        try {
-            requireMotorcycle(account, motorcycle);
-            return true;
-        } catch (ResponseStatusException exception) {
-            int status = exception.getStatusCode().value();
-            if (status == 403 || status == 404) return false;
-            throw exception;
+    private boolean allows(Account account, UUID owner, UUID workshop) {
+        return switch (account.role()) {
+            case "SUPER_ADMIN" -> true;
+            case "WORKSHOP_ADMIN" -> account.workshopId() != null && account.workshopId().equals(workshop);
+            case "RIDER" -> account.id().equals(owner);
+            default -> false;
+        };
+    }
+
+    public Set<UUID> readableMotorcycles(Account account, List<String> motorcycles) {
+        UUID[] ids = motorcycles.stream().map(UUID::fromString).distinct().toArray(UUID[]::new);
+        if (ids.length == 0) {
+            return Set.of();
         }
+        return postgres.query(connection -> {
+            var statement = connection.prepareStatement(
+                    "SELECT id, owner_id, workshop_id FROM motorcycles WHERE id = ANY (?)");
+            statement.setArray(1, connection.createArrayOf("uuid", ids));
+            return statement;
+        }, rows -> {
+            Set<UUID> readable = new HashSet<>();
+            while (rows.next()) {
+                if (allows(account, rows.getObject("owner_id", UUID.class), rows.getObject("workshop_id", UUID.class))) {
+                    readable.add(rows.getObject("id", UUID.class));
+                }
+            }
+            return readable;
+        });
     }
 
     static ResponseStatusException unauthorized() {

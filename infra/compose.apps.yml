@@ -4,6 +4,7 @@ services:
     build: ../services/core-nestjs
     mem_limit: 256m
     environment:
+      TRUSTED_PROXY_IP: 172.29.241.2
       DATABASE_URL: ${DATABASE_URL:?Define DATABASE_URL}
       REDIS_URL: ${REDIS_URL:?Define REDIS_URL}
       TOTP_ENCRYPTION_KEY: ${TOTP_ENCRYPTION_KEY:?Define TOTP_ENCRYPTION_KEY}
@@ -35,10 +36,15 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
+    networks:
+      default: {}
+      core_ingress:
+        aliases: [core-gateway]
+        ipv4_address: 172.29.241.3
   notify-java:
     build: ../services/notify-java
     profiles: [notifications]
-    mem_limit: 320m
+    mem_limit: 384m
     environment:
       JDBC_URL: ${JDBC_URL:-jdbc:postgresql://postgres:5432/motosys}
       JDBC_USER: ${JDBC_USER:-motosys}
@@ -94,6 +100,10 @@ services:
       interval: 15s
       timeout: 5s
       retries: 10
+    networks:
+      default: {}
+      core_ingress:
+        ipv4_address: 172.29.241.2
   rabbitmq:
     image: rabbitmq:3.13-alpine
     hostname: motosys-rabbitmq
@@ -117,3 +127,8 @@ networks:
   default:
     external: true
     name: motosys_net
+  core_ingress:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.29.241.0/29

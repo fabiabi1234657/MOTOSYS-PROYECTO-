@@ -1,3 +1,4 @@
+import { inTransaction } from './postgres-transaction.mjs';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { canAccessMotorcycle } from './domain/access.ts';
@@ -10,8 +11,10 @@ export const catalogSchemas = {
   workshop: z.strictObject({ name, documentId: code }),
   product: z.strictObject({ sku: code, name }),
   motorcycle: z.strictObject({ plate: code, make: name, model: name,
+    modelYear: z.int().min(1900).max(2100).optional(),
     ownerId: uuid.optional(), workshopId: uuid.optional() }),
-  motorcycleUpdate: z.strictObject({ plate: code, make: name, model: name, workshopId: uuid.nullable().optional() }),
+  motorcycleUpdate: z.strictObject({ plate: code, make: name, model: name,
+    modelYear: z.int().min(1900).max(2100).optional(), workshopId: uuid.nullable().optional() }),
   odometer: z.strictObject({ kilometers: z.int().min(0).max(2147483647) }),
   invoice: z.strictObject({ motorcycleId: uuid, series: code,
     invoiceNumber: z.int().positive(), amountCop: z.int().min(0) }),
@@ -43,20 +46,7 @@ export function catalogHandlers({ db, authenticate, validate, failure, auditRead
     }
   }
 
-  async function tx(run) {
-    const client = await db.connect();
-    try {
-      await client.query('BEGIN');
-      const result = await run(client);
-      await client.query('COMMIT');
-      return result;
-    } catch (error) {
-      await client.query('ROLLBACK');
-      throw error;
-    } finally {
-      client.release();
-    }
-  }
+  const tx = run => inTransaction(db, run);
 
   async function scope(account, motorcycleId, client) {
     const { rows: [motorcycle] } = await client.query(
@@ -79,7 +69,7 @@ export function catalogHandlers({ db, authenticate, validate, failure, auditRead
     async createWorkshop(body, req) {
       requireSuper((await authenticate(req)).account);
       const input = validate(catalogSchemas.workshop, body);
-      return (await query('INSERT INTO workshops(name, document_id) VALUES ($1,$2) RETURNING *',
+      return (await query('INSERT INTO workshops(name, document_id) VALUES ($1,$2) RETURNING id,name,document_id',
         [input.name, input.documentId])).rows[0];
     },
 
@@ -119,8 +109,8 @@ export function catalogHandlers({ db, authenticate, validate, failure, auditRead
         // Un taller puede operar sobre vehículos asignados; la asignación la controla el administrador global.
         throw failure(403, 'El alta para terceros requiere administración global.');
       }
-      return (await query('INSERT INTO motorcycles(owner_id, workshop_id, plate, make, model) VALUES ($1,$2,$3,$4,$5) RETURNING *',
-        [owner, workshop, input.plate, input.make, input.model])).rows[0];
+      return (await query('INSERT INTO motorcycles(owner_id, workshop_id, plate, make, model, model_year) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *',
+        [owner, workshop, input.plate, input.make, input.model, input.modelYear])).rows[0];
     },
 
     async updateMotorcycle(body, req) {
@@ -133,8 +123,8 @@ export function catalogHandlers({ db, authenticate, validate, failure, auditRead
       return tx(async client => {
         const current = await scope(account, motorcycleId, client);
         const workshop = input.workshopId === undefined ? current.workshopId : input.workshopId;
-        return (await query(`UPDATE motorcycles SET plate=$1, make=$2, model=$3, workshop_id=$4
-          WHERE id=$5 RETURNING *`, [input.plate, input.make, input.model, workshop, motorcycleId], client)).rows[0];
+        return (await query(`UPDATE motorcycles SET plate=$1, make=$2, model=$3, workshop_id=$4, model_year=coalesce($6,model_year)
+          WHERE id=$5 RETURNING *`, [input.plate, input.make, input.model, workshop, motorcycleId, input.modelYear], client)).rows[0];
       });
     },
 
@@ -166,6 +156,9 @@ export function catalogHandlers({ db, authenticate, validate, failure, auditRead
         if (kilometers < current.odometer_km) throw failure(409, 'El odómetro no puede retroceder.');
         if (kilometers === current.odometer_km) return { motorcycleId, kilometers };
         await client.query('UPDATE motorcycles SET odometer_km=$1 WHERE id=$2', [kilometers, motorcycleId]);
+        await client.query(`UPDATE part_reviews SET mileage_reached_at=clock_timestamp()
+          WHERE motorcycle_id=$2 AND status='PENDING' AND mileage_reached_at IS NULL AND kilometers <= $1`,
+          [kilometers, motorcycleId]);
         await enqueue(client, 'odometer', { motorcycleId, actorId: account.id, kilometers,
           readingId: randomUUID(), recordedAt: new Date().toISOString() });
         return { motorcycleId, kilometers };

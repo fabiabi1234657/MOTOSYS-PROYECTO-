@@ -2,15 +2,19 @@ import { z } from 'zod';
 import { catalogSchemas as schemas } from './catalog.mjs';
 import { resetConfirm, resetRequest } from './password-reset.mjs';
 import { tcoInput } from './tco-pool.mjs';
+import { directorySchemas } from './workshop-directory.mjs';
 
 const email = z.email();
 const password = z.string().min(1).max(512);
 const paths = {};
 const publicAccess = [];
 const protectedAccess = [{ bearer: [] }, { webSession: [] }];
+import { partFields } from './part-reviews.mjs';
+
 const event = z.strictObject({
   kind: z.enum(['MAINTENANCE','EXPENSE']), category: z.string().min(1).max(80),
   description: z.string().min(1).max(500), amountCop: z.int().min(0), occurredAt: z.iso.datetime({ offset: true }),
+  ...partFields,
 });
 const definitions = [
   ['get', '/health', 'Estado del proceso', 200, null, true],
@@ -30,6 +34,14 @@ const definitions = [
   ['post', '/auth/password-reset/confirm', 'Cambiar contraseña', 201, resetConfirm, true],
   ['get', '/workshops', 'Consultar talleres autorizados', 200],
   ['post', '/workshops', 'Registrar taller', 201, schemas.workshop],
+  ['post', '/directory/search', 'Buscar talleres y repuestos publicados', 200, directorySchemas.search],
+  ['get', '/workshops/{workshopId}/directory', 'Consultar ficha privada del taller', 200],
+  ['patch', '/workshops/{workshopId}/directory', 'Guardar ficha y solicitar publicación', 200, directorySchemas.profile],
+  ['get', '/workshops/{workshopId}/inventory', 'Consultar inventario propio', 200],
+  ['patch', '/workshops/{workshopId}/inventory', 'Publicar o actualizar un repuesto por SKU', 200, directorySchemas.listing],
+  ['patch', '/workshops/{workshopId}/stock', 'Actualizar disponibilidad de un SKU', 200, directorySchemas.stock],
+  ['get', '/admin/directory', 'Consultar solicitudes de talleres', 200],
+  ['patch', '/admin/directory/{workshopId}', 'Revisar afiliación o acreditación del taller', 200, directorySchemas.review],
   ['get', '/workshops/{workshopId}/products', 'Consultar catálogo', 200],
   ['post', '/workshops/{workshopId}/products', 'Registrar producto', 201, schemas.product],
   ['get', '/motorcycles', 'Consultar motocicletas autorizadas', 200],

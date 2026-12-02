@@ -2,6 +2,7 @@ package co.motosys.notify.controller;
 
 import co.motosys.notify.service.AccessService;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -22,8 +23,8 @@ import org.springframework.web.server.ResponseStatusException;
 public class DocumentController {
     @Document("vehicle_documents")
     @CompoundIndex(name = "motorcycleId_1_fileHash_1", def = "{'motorcycleId':1,'fileHash':1}", unique = true)
-    record VehicleDocument(@Id String id, String motorcycleId, String fileHash, int size, Instant createdAt, byte[] content) {}
-    record Metadata(String id, String fileHash, int size, Instant createdAt) {}
+    record VehicleDocument(@Id String id, String motorcycleId, String fileHash, int size, Instant createdAt, byte[] content, String fileName) {}
+    record Metadata(String id, String fileHash, int size, Instant createdAt, String fileName) {}
 
     private final AccessService access;
     private final MongoTemplate mongo;
@@ -41,7 +42,7 @@ public class DocumentController {
         if (file.isEmpty() || file.getSize() > 2097152) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         byte[] bytes = file.getBytes();
         VehicleDocument document = new VehicleDocument(UUID.randomUUID().toString(), motorcycleId.toString(),
-                AccessService.hash(bytes), bytes.length, Instant.now(), bytes);
+                AccessService.hash(bytes), bytes.length, Instant.now(), bytes, downloadName(file.getOriginalFilename()));
         try {
             return metadata(mongo.insert(document));
         } catch (DuplicateKeyException exception) {
@@ -64,12 +65,27 @@ public class DocumentController {
         VehicleDocument row = mongo.findOne(Query.query(Criteria.where("motorcycleId").is(motorcycleId.toString())
                 .and("_id").is(documentId.toString())), VehicleDocument.class);
         if (row == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        String disposition = ContentDisposition.attachment()
+                .filename(downloadName(row.fileName()), StandardCharsets.UTF_8).build().toString();
         return ResponseEntity.ok().contentType(MediaType.APPLICATION_OCTET_STREAM)
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"document.bin\"")
+                .header(HttpHeaders.CONTENT_DISPOSITION, disposition)
                 .header("X-Content-Type-Options", "nosniff").body(row.content());
     }
 
+    static String downloadName(String original) {
+        if (original == null) {
+            return "documento.bin";
+        }
+        String path = original.replace('\\', '/');
+        String name = path.substring(path.lastIndexOf('/') + 1)
+                .replaceAll("[\\p{Cc}\\p{Cf}:*?\"<>|]", "_").strip().replaceAll("[. ]+$", "");
+        if (name.isEmpty() || name.equals(".") || name.length() > 180) {
+            return "documento.bin";
+        }
+        return name;
+    }
+
     private static Metadata metadata(VehicleDocument doc) {
-        return new Metadata(doc.id(), doc.fileHash(), doc.size(), doc.createdAt());
+        return new Metadata(doc.id(), doc.fileHash(), doc.size(), doc.createdAt(), downloadName(doc.fileName()));
     }
 }

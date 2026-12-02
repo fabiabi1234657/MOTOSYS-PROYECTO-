@@ -37,14 +37,8 @@ public class ReminderController {
     @GetMapping
     public List<ReminderService.Reminder> list(@RequestHeader(value="Authorization", required=false) String auth) {
         var account = access.authenticate(auth);
-        return reminders.list(account.id()).stream().filter(row -> {
-            try {
-                access.requireMotorcycle(account, UUID.fromString(row.motorcycleId()));
-                return true;
-            } catch (ResponseStatusException exception) {
-                if (exception.getStatusCode().value() == 403 || exception.getStatusCode().value() == 404) return false;
-                throw exception;
-            }
-        }).toList();
+        var rows = reminders.list(account.id());
+        var readable = access.readableMotorcycles(account, rows.stream().map(ReminderService.Reminder::motorcycleId).toList());
+        return rows.stream().filter(row -> readable.contains(UUID.fromString(row.motorcycleId()))).toList();
     }
 }

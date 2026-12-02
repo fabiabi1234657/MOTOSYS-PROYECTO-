@@ -1,3 +1,8 @@
+import { bikeCredit, bikeImage, licenseUrl, panelIcon } from '../../shared/moto-visuals.ts';
+import { oilReviewSuggestion } from '../../shared/garage.ts';
+import { WorkshopDirectory } from './workshop-directory.tsx';
+import { workshopProfileDefaults } from '../../shared/workshop-directory.ts';
+import { MotoIcon, webBikeImage } from './moto-visuals.tsx';
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { FormEvent } from 'react';
@@ -5,7 +10,7 @@ import { ApiError, createApi } from '../../shared/api.ts';
 import type { Account, Session } from '../../shared/api.ts';
 import { accountPanels, prepare } from '../../shared/features.ts';
 import type { Action, Field } from '../../shared/features.ts';
-import { canAutoRun, optionLabel, availability, catalogChoices, distance, fixedContext, loadBikeInsights, missingContext, operationValues, otherModel, pesos, readableDate, recommendationSource, resultFields, shortcuts, showRegistrationField, predictionStatus } from '../../shared/garage.ts';
+import { colombianDate, documentDownload, documentName, monthlyExpenses, monthTitle, shiftMonth, canAutoRun, optionLabel, availability, catalogChoices, distance, fixedContext, loadBikeInsights, missingContext, operationValues, otherModel, pesos, readableDate, recommendationSource, resultFields, shortcuts, showRegistrationField, predictionStatus } from '../../shared/garage.ts';
 import type { Bike, BikeInsights, CatalogModel, Workshop } from '../../shared/garage.ts';
 import '@fontsource/inter/400.css';
 import '@fontsource/inter/600.css';
@@ -103,6 +108,8 @@ function buildAuthPayload(mode: AuthMode, body: object | undefined, resetToken: 
 }
 
 type FormProps = Readonly<{
+  motorcycle?: Bike;
+  loadProfile?: (id: string) => Promise<Record<string, string>>;
   action: Action;
   defaults?: Record<string, string>;
   catalog?: CatalogModel[];
@@ -132,15 +139,17 @@ function renderFieldInput(
     <input
       {...inputProps}
       value={value}
-      type={field.type ?? 'text'}
+      type={field.type === 'decimal' ? 'text' : field.type ?? 'text'}
+      inputMode={field.type === 'decimal' ? 'decimal' : undefined}
       autoComplete={getAutoComplete(field, actionId)}
       onChange={e => onChangeValue(e.target.value)}
     />
   );
 }
 
-function Form({ action, defaults = {}, catalog = [], onRun }: FormProps) {
+function Form({ action, defaults = {}, catalog = [], motorcycle, loadProfile, onRun }: FormProps) {
   const [values, setValues] = useState(defaults);
+  const reviewInterval = values.partType === 'Aceite' ? oilReviewSuggestion(catalog, motorcycle) : undefined;
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [file, setFile] = useState<File>();
   const [busy, setBusy] = useState(false);
@@ -151,6 +160,20 @@ function Form({ action, defaults = {}, catalog = [], onRun }: FormProps) {
   const useCatalog = action.id === 'create' && catalog.length > 0;
   const choices = catalogChoices(catalog, catalogMake);
   const autoRunnable = canAutoRun(action, defaults);
+
+  useEffect(() => {
+    if (!loadProfile || !defaults.workshopId) return;
+    let active = true;
+    setBusy(true);
+    void loadProfile(defaults.workshopId).then(profile => {
+      if (active) setValues(previous => ({ ...profile, ...previous }));
+    }).catch(() => {
+      if (active) setNotice('No se pudo cargar la ficha guardada.');
+    }).finally(() => {
+      if (active) setBusy(false);
+    });
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => {
     if (!autoRunnable || missingContext(action, defaults)) {
@@ -240,20 +263,34 @@ function Form({ action, defaults = {}, catalog = [], onRun }: FormProps) {
             </select>
           </label>
           {!!catalogMake && catalogMake !== otherModel && (
-            <label className="field">Modelo del catálogo
-              <select value={catalogModel} onChange={event => {
-                const model = event.target.value;
-                setCatalogModel(model);
-                setValues(previous => ({ ...previous, model: model === otherModel ? '' : model }));
-              }}>
-                <option value="">Seleccionar modelo</option>
-                {choices.models.map(model => <option key={model}>{model}</option>)}
-              </select>
-            </label>
+            <fieldset className="catalog-models">
+              <legend>Modelo del catálogo</legend>
+              <div className="catalog-model-grid">
+                {choices.models.map(model => {
+                  const entry = catalog.find(item => item.make === catalogMake && item.model === model);
+                  const image = bikeImage(catalogMake, model, entry?.segment);
+                  const credit = bikeCredit(image);
+                  return (
+                    <div className="catalog-card" key={model}>
+                      <label>
+                        <input type="radio" name="catalog-model" checked={catalogModel === model} onChange={() => {
+                          setCatalogModel(model);
+                          setValues(previous => ({ ...previous, model: model === otherModel ? '' : model }));
+                        }} />
+                        <img src={webBikeImage(image)} alt="" width={120} height={72} loading="lazy" />
+                        <span>{model}</span>
+                      </label>
+                      {credit && <PhotoCredit credit={credit} />}
+                    </div>
+                  );
+                })}
+              </div>
+            </fieldset>
           )}
         </>
       )}
       {(action.fields ?? []).filter(field => !fixedContext(field.name, defaults)
+        && (field.name !== 'partName' || values.partType === 'Otra pieza')
         && (!useCatalog || showRegistrationField(field.name, catalogMake, catalogModel))).map(field => {
         const inputProps = {
           id: 'field-' + field.name,
@@ -271,6 +308,12 @@ function Form({ action, defaults = {}, catalog = [], onRun }: FormProps) {
               next => setValues({ ...values, [field.name]: next }),
               setFile,
             )}
+            {field.name === 'reviewDueAt' && <small>Indica una fecha, un kilometraje o ambos. Si llenas ambos, el primer límite genera el aviso.</small>}
+            {field.name === 'compatibility' && <small>Ejemplo: Honda | CB125F | 2024; Honda | CB125F | 2025</small>}
+            {field.name === 'reviewKilometers' && !!reviewInterval && motorcycle &&
+              <button type="button" onClick={() => setValues(previous => ({
+                ...previous, reviewKilometers: String(motorcycle.odometer_km + reviewInterval),
+              }))}>Usar referencia de catálogo (+{distance(reviewInterval)})</button>}
             {errors[field.name] && <small id={'error-' + field.name}>{errors[field.name]}</small>}
           </div>
         );
@@ -284,9 +327,9 @@ function Form({ action, defaults = {}, catalog = [], onRun }: FormProps) {
   );
 }
 
-type ResultsProps = Readonly<{ data: unknown }>;
+type ResultsProps = Readonly<{ data: unknown; motorcycle: string; download: (path: string, name: string) => void }>;
 
-function Results({ data }: ResultsProps) {
+function Results({ data, motorcycle, download }: ResultsProps) {
   if (data === undefined) {
     return null;
   }
@@ -304,10 +347,81 @@ function Results({ data }: ResultsProps) {
               <dd className={field.badge ? 'result-badge ' + field.badge.toLowerCase() : undefined}>{field.value}</dd>
             </div>
           ))}
+          <DocumentLink path={documentDownload(motorcycle, record)} name={documentName(record)} download={download} />
         </dl>
       ))}
     </div>
   );
+}
+
+function DocumentLink({ path, name, download }: Readonly<{ path: string; name: string; download: (path: string, name: string) => void }>) {
+  if (!path) {
+    return null;
+  }
+  return <div><dt>Archivo</dt><dd><button type="button" onClick={() => download(path, name)}><MotoIcon name="download" /> Descargar</button></dd></div>;
+}
+
+async function downloadFile(path: string, name: string) {
+  const blob = await api<Blob>(path, 'GET', undefined, undefined, true);
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function Expenses({ revision }: Readonly<{ revision: number }>) {
+  const [month, setMonth] = useState(() => colombianDate().slice(0, 7));
+  const [rows, setRows] = useState<Awaited<ReturnType<typeof monthlyExpenses>>>();
+  const [attempt, retry] = useState(0);
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    let active = true;
+    setRows(undefined);
+    setError(false);
+    void monthlyExpenses(api, month).then(value => {
+      if (active) { setRows(value); }
+    }).catch(() => {
+      if (active) { setError(true); }
+    });
+    return () => { active = false; };
+  }, [month, revision, attempt]);
+  const total = rows?.reduce((sum, row) => sum + row.amount, 0) ?? 0;
+  return (
+    <section className="expenses" aria-label="Resumen mensual de gastos">
+      <header className="expense-hero">
+        <div>
+          <h2>Gastos del mes</h2>
+          <p className="expense-total">{rows ? pesos(total) : '—'}</p>
+        </div>
+        <div className="expense-month">
+          <button type="button" aria-label="Mes anterior" onClick={() => setMonth(value => shiftMonth(value, -1))}>‹</button>
+          <strong>{monthTitle(month)}</strong>
+          <button type="button" aria-label="Mes siguiente" disabled={month >= colombianDate().slice(0, 7)}
+            onClick={() => setMonth(value => shiftMonth(value, 1))}>›</button>
+        </div>
+      </header>
+      <div className="expense-body" aria-busy={!rows && !error}>
+        {error && <div className="expense-recovery"><p role="status">No se pudieron cargar los gastos.</p>
+          <button type="button" onClick={() => retry(value => value + 1)}>Reintentar</button></div>}
+        {!rows && !error && <p role="status">Consultando gastos…</p>}
+        {rows?.length === 0 && <p>Este mes todavía no tiene gastos registrados.</p>}
+        {!!rows?.length && <h3>Por categoría</h3>}
+        {rows?.map(row => (
+          <div key={row.category} className="expense-row">
+            <div className="expense-label"><span>{row.category}</span><strong>{pesos(row.amount)}</strong></div>
+            <progress aria-hidden="true" value={row.amount} max={Math.max(rows[0].amount, 1)} />
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function PhotoCredit({ credit }: Readonly<{ credit: NonNullable<ReturnType<typeof bikeCredit>> }>) {
+  return <span className="bike-credit"><a href={credit.source} target="_blank" rel="noreferrer">{credit.author}</a>
+    {' · '}<a href={licenseUrl(credit.version)} target="_blank" rel="noreferrer">CC BY-SA {credit.version}</a></span>;
 }
 
 function App() {
@@ -316,6 +430,8 @@ function App() {
   const [screen, setScreen] = useState('vehicles');
   const [choice, setChoice] = useState('');
   const [data, setData] = useState<unknown>();
+  const eventRetries = useRef(new Map<string, string>());
+  const downloadLock = useRef(false);
   const [bikes, setBikes] = useState<Bike[]>([]);
   const [bike, setBike] = useState('');
   const [catalog, setCatalog] = useState<CatalogModel[]>([]);
@@ -324,6 +440,7 @@ function App() {
   const [shortcut, setShortcut] = useState('');
   const [insights, setInsights] = useState<BikeInsights>();
   const [insightRevision, setInsightRevision] = useState(0);
+  const [garageStatus, setGarageStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [status, setStatus] = useState('');
   const resetToken = useRef(new URLSearchParams(location.hash.slice(1)).get('token'));
   const [mode, setMode] = useState<AuthMode>(() => getInitialAuthMode(resetToken.current));
@@ -350,11 +467,21 @@ function App() {
     const list = await api<Bike[]>('/api/core/motorcycles');
     setBikes(list);
     setBike(old => (list.some(x => x.id === old) ? old : list[0]?.id ?? ''));
+    setGarageStatus('ready');
+  }
+
+  async function checkGarage() {
+    setGarageStatus('loading');
+    try {
+      await loadBikes();
+    } catch {
+      setGarageStatus('error');
+    }
   }
 
   useEffect(() => {
     if (account) {
-      void loadBikes().catch((error: Error) => setStatus(error.message));
+      void checkGarage();
     }
   }, [account]);
 
@@ -462,22 +589,32 @@ function App() {
 
   const menu = accountPanels(account);
   const panel = menu.find(p => p.id === screen) ?? menu[0];
-  const action = panel.actions.find(a => a.id === choice) ?? panel.actions[0];
+  const emptyGarage = garageStatus === 'ready' && bikes.length === 0;
+  const actions = panel.actions.filter(a => !emptyGarage || !a.fields?.some(field => field.name === 'motorcycleId'));
+  const action = actions.find(a => a.id === choice) ?? actions[0];
+  const firstRegistration = panel.id === 'vehicles' && emptyGarage && choice === 'create';
   const activeBike = bikes.find(item => item.id === bike);
+  const bikeSegment = catalog.find(item => item.make === activeBike?.make && item.model === activeBike?.model)?.segment;
+  const activeImage = bikeImage(activeBike?.make ?? '', activeBike?.model ?? '', bikeSegment);
+  const activeCredit = bikeCredit(activeImage);
   const activeShortcut = shortcuts.find(item => item.id === shortcut);
 
   async function handleLogout() {
     try {
       await api('/api/core/auth/logout', 'POST');
+    } catch {
+      // The local sign-out still applies if the server is unreachable.
+    } finally {
+      document.cookie = '__Host-motosys-csrf=; Max-Age=0; Path=/; Secure; SameSite=Lax';
+      eventRetries.current.clear();
       setAccount(undefined);
       setData(undefined);
       setBikes([]);
+      setGarageStatus('loading');
       setBike('');
       setWorkshops([]);
       setWorkshop('');
       navigate('vehicles');
-    } catch (error) {
-      setStatus((error as Error).message);
     }
   }
 
@@ -487,9 +624,9 @@ function App() {
       <aside className="sidebar">
         <Brand />
         <nav aria-label="Módulos">
-          {menu.map((p, index) => (
+          {menu.map(p => (
             <button type="button" key={p.id} aria-current={p.id === panel.id ? 'page' : undefined} onClick={() => navigate(p.id)}>
-              <span aria-hidden="true">{['◈', '▤', '◒', '▦', '⚙'][index]}</span>
+              <MotoIcon name={panelIcon(p.id)} />
               {p.label}
             </button>
           ))}
@@ -505,13 +642,13 @@ function App() {
             <p className="eyebrow">PANEL · {roleNames[account.role]}</p>
             <h1>{panel.label}</h1>
           </div>
-          <label className="vehicle-picker">
+          {bikes.length > 0 && <label className="vehicle-picker">
             Motocicleta activa
             <select value={bike} onChange={e => { setBike(e.target.value); setData(undefined); }}>
               <option value="">Seleccionar</option>
               {bikes.map(x => <option key={x.id} value={x.id}>{x.plate} · {x.make} {x.model}</option>)}
             </select>
-          </label>
+          </label>}
           {account.role !== 'RIDER' && (panel.id === 'workshop' || panel.id === 'admin') && (
             <label className="vehicle-picker">
               Taller activo
@@ -522,8 +659,29 @@ function App() {
             </label>
           )}
         </header>
-        {panel.id === 'vehicles' && (
-          <section className="bike-summary" aria-label="Mi Moto" key={bike}>
+        {panel.id === 'vehicles' && garageStatus === 'loading' && <p role="status">Cargando garaje…</p>}
+        {panel.id === 'vehicles' && garageStatus === 'error' && (
+          <section className="detail">
+            <p role="status">No pudimos cargar tu garaje.</p>
+            <button type="button" onClick={() => void checkGarage()}>Reintentar</button>
+          </section>
+        )}
+        {panel.id === 'vehicles' && emptyGarage && !firstRegistration && (
+          <section className="detail garage-welcome" aria-labelledby="garage-welcome-title">
+            <MotoIcon name={panelIcon('vehicles')} />
+            <h2 id="garage-welcome-title" tabIndex={-1}>Agrega tu primera moto</h2>
+            <p>Registra tu moto para llevar su kilometraje, gastos y mantenimientos en un mismo lugar.</p>
+            <button type="button" className="primary" onClick={() => {
+              setChoice('create');
+              setData(undefined);
+              requestAnimationFrame(() => document.getElementById('operation-title')?.focus());
+            }}>Registrar mi primera moto</button>
+          </section>
+        )}
+        {panel.id === 'vehicles' && activeBike && (
+          <section className="bike-summary" aria-label="Mi Moto" key={bike} id="bike-summary" tabIndex={-1}>
+            <div className="bike-overview">
+            <div className="bike-reading">
             <div className="bike-summary-head">
               <h2>Mi Moto</h2>
               {activeBike && (
@@ -545,29 +703,55 @@ function App() {
                   {shortcuts.map(item => <button type="button" key={item.id} onClick={() => {
                     setShortcut(item.id); setChoice(item.action); setData(undefined);
                     requestAnimationFrame(() => document.getElementById('operation-title')?.focus());
-                  }}>{item.label}</button>)}
+                  }}><MotoIcon name={item.id} />{item.label}</button>)}
                 </div>
               </>
             ) : <p>Selecciona o registra una motocicleta para ver su resumen.</p>}
+            </div>
+            {activeBike && <figure className="bike-portrait">
+              <img src={webBikeImage(activeImage)} alt="" width={540} height={340} />
+              <figcaption>{activeCredit ? <PhotoCredit credit={activeCredit} /> : 'Silueta de referencia'}</figcaption>
+            </figure>}
+            </div>
           </section>
         )}
-        <div className="workspace">
+        {panel.id === 'analytics' && <Expenses revision={insightRevision} />}
+        {panel.id === 'directory' && <WorkshopDirectory key={bike} api={api} motorcycle={activeBike} />}
+        {action && (panel.id !== 'vehicles' || garageStatus === 'ready' && (!emptyGarage || firstRegistration)) && <div className="workspace">
           <nav aria-label="Acciones" className="actions">
-            {panel.actions.map(a => (
+            {firstRegistration && <button type="button" onClick={() => {
+              navigate('vehicles');
+              requestAnimationFrame(() => document.getElementById('garage-welcome-title')?.focus());
+            }}>Volver al garaje</button>}
+            {!firstRegistration && actions.map(a => (
               <button type="button" aria-pressed={a.id === action.id} key={a.id} onClick={() => { setShortcut(''); setChoice(a.id); setData(undefined); }}>
                 {a.label}
               </button>
             ))}
           </nav>
           <section className="detail" key={[panel.id, action.id, shortcut].join(':')}>
-            <h2 id="operation-title" tabIndex={-1}>{activeShortcut?.label ?? action.label}</h2>
+            <h2 id="operation-title" tabIndex={-1}>{firstRegistration ? 'Registrar mi primera moto' : activeShortcut?.label ?? action.label}</h2>
             <Form
               key={[action.id, bike, workshop, shortcut].join(':')}
               action={action}
               catalog={catalog}
-              defaults={{ motorcycleId: bike, workshopId: workshop, occurredAt: new Date().toISOString().slice(0, 10), ...activeShortcut?.values }}
+              motorcycle={activeBike}
+              loadProfile={action.id === 'shop-profile-save' ? id => workshopProfileDefaults(api, id) : undefined}
+              defaults={{ motorcycleId: bike, workshopId: workshop, occurredAt: colombianDate(), partPosition: 'General',
+                ...(action.id === 'edit' && activeBike ? { plate: activeBike.plate, make: activeBike.make,
+                  model: activeBike.model, modelYear: activeBike.model_year?.toString() ?? '' } : {}),
+                ...activeShortcut?.values }}
               onRun={async (path, body) => {
-                const response = await api(path, action.method, body, action.event ? crypto.randomUUID() : undefined, Boolean(action.binary));
+                const fingerprint = action.event ? JSON.stringify([path, body]) : '';
+                let key = eventRetries.current.get(fingerprint);
+                if (fingerprint && !key) {
+                  key = crypto.randomUUID();
+                  eventRetries.current.set(fingerprint, key);
+                }
+                const response = await api(path, action.method, body, key, Boolean(action.binary));
+                if (fingerprint) {
+                  eventRetries.current.delete(fingerprint);
+                }
                 if (action.binary) {
                   const url = URL.createObjectURL(response as Blob);
                   const download = document.createElement('a');
@@ -586,13 +770,22 @@ function App() {
                 }
                 if (['create', 'edit', 'delete', 'odo'].includes(action.id)) {
                   await loadBikes();
+                  if (firstRegistration) {
+                    navigate('vehicles');
+                    requestAnimationFrame(() => document.getElementById('bike-summary')?.focus());
+                  }
                 }
               }}
             />
             <p role="status" aria-live="polite">{status}</p>
-            <Results data={data} />
+            <Results data={data} motorcycle={bike} download={(path, name) => {
+              if (downloadLock.current) { return; }
+              downloadLock.current = true;
+              void downloadFile(path, name).catch(error => setStatus((error as Error).message))
+                .finally(() => { downloadLock.current = false; });
+            }} />
           </section>
-        </div>
+        </div>}
       </main>
     </div>
   );
