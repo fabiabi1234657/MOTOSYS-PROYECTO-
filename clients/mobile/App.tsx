@@ -927,9 +927,8 @@ function AccountScreen({ role, pending, online, base, busy, onEdit, onDiscard, o
 }
 
 async function checkServerHealth(base: string, signal: AbortSignal) {
-  await createApi(serverOrigin(base))('/health', 'GET', undefined, undefined, false, {
-    signal, cache: 'no-store', redirect: 'error',
-  });
+  const url = new URL('/health', serverOrigin(base));
+  return (await fetch(url.href, { signal, cache: 'no-store', redirect: 'error' })).ok;
 }
 
 function AccountConnection({ base, online }: Readonly<{ base: string; online: boolean }>) {
@@ -945,8 +944,8 @@ function AccountConnection({ base, online }: Readonly<{ base: string; online: bo
     let current = true;
     setState('Consultando servidor…');
     void checkServerHealth(base, controller.signal)
-      .then(() => {
-        if (current) { setState('Servidor disponible'); }
+      .then(available => {
+        if (current) { setState(available ? 'Servidor disponible' : 'Servidor no disponible'); }
       })
       .catch(() => {
         if (current) { setState('Servidor no disponible'); }
