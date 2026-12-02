@@ -6,6 +6,15 @@ import { colombianDate, documentDownload, documentName, monthlyExpenses, shiftMo
 const motorcycleId = '12345678-1234-4321-9876-123456789abc';
 const workshopId = '02345678-1234-4321-9876-123456789abc';
 
+test('manual model formatting preserves the catalog segment and oil interval', async () => {
+  const { findCatalogModel, oilReviewSuggestion } = await import('../../shared/garage.ts');
+  const catalog = [{ make: 'Yamaha', model: 'NMAX 155', segment: 'scooter', oil_interval_km: 4000 }];
+  const bike = { id: motorcycleId, plate: 'ABC12D', make: ' yamaha ', model: 'Nmax-155', odometer_km: 0 };
+  assert.equal(findCatalogModel(catalog, bike)?.segment, 'scooter');
+  assert.equal(oilReviewSuggestion(catalog, bike), 4000);
+  assert.equal(oilReviewSuggestion(catalog, { ...bike, make: 'Honda' }), undefined);
+});
+
 test('part review travels with the maintenance event and validates its limits', () => {
   const action = panels[0].actions.find(item => item.id === 'part');
   const values = { motorcycleId, partType: 'Llanta', partPosition: 'Trasera', amountCop: '95000',

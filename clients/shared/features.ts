@@ -267,6 +267,27 @@ function resolveRequestBody(action: Action, body: Record<string, unknown>, file?
   return body;
 }
 
+function preparePart(body: Record<string, unknown>, errors: Record<string, string>) {
+  const { partType, partName, partPosition, reviewDueAt, reviewKilometers } = body;
+  if (partType === 'Otra pieza' && !partName) {
+    errors.partName = 'Escribe el nombre de la pieza.';
+  }
+  if (typeof partName === 'string' && partName.length > 60) {
+    errors.partName = 'Usa hasta 60 caracteres.';
+  }
+  if (typeof reviewDueAt === 'string' && (new Date(reviewDueAt).toString() === 'Invalid Date'
+    || new Date(reviewDueAt).toISOString() !== reviewDueAt || reviewDueAt <= String(body.occurredAt))) {
+    errors.reviewDueAt = 'Elige una fecha válida posterior al cambio.';
+  }
+  if (typeof reviewKilometers === 'number' && (reviewKilometers <= 0 || reviewKilometers > 2147483647)) {
+    errors.reviewKilometers = 'Indica una lectura de odómetro válida.';
+  }
+  body.kind = 'MAINTENANCE';
+  body.category = 'preventivo';
+  body.description ||= 'Cambio de ' + String(partName || partType)
+    + (partPosition === 'General' ? '' : ' · ' + String(partPosition).toLowerCase());
+}
+
 export function prepare(action: Action, values: Record<string, string>, file?: FormData) {
   const state = {
     path: action.path,
@@ -282,26 +303,7 @@ export function prepare(action: Action, values: Record<string, string>, file?: F
   if (action.id === 'remind' && !state.body.dueAt && state.body.kilometers === undefined) {
     state.errors.dueAt = 'Elige fecha o kilometraje.';
   }
-  if (action.id === 'part') {
-    const { partType, partName, partPosition, reviewDueAt, reviewKilometers } = state.body;
-    if (partType === 'Otra pieza' && !partName) {
-      state.errors.partName = 'Escribe el nombre de la pieza.';
-    }
-    if (typeof partName === 'string' && partName.length > 60) {
-      state.errors.partName = 'Usa hasta 60 caracteres.';
-    }
-    if (typeof reviewDueAt === 'string' && (new Date(reviewDueAt).toString() === 'Invalid Date'
-      || new Date(reviewDueAt).toISOString() !== reviewDueAt || reviewDueAt <= String(state.body.occurredAt))) {
-      state.errors.reviewDueAt = 'Elige una fecha válida posterior al cambio.';
-    }
-    if (typeof reviewKilometers === 'number' && (reviewKilometers <= 0 || reviewKilometers > 2147483647)) {
-      state.errors.reviewKilometers = 'Indica una lectura de odómetro válida.';
-    }
-    state.body.kind = 'MAINTENANCE';
-    state.body.category = 'preventivo';
-    state.body.description ||= 'Cambio de ' + String(partName || partType)
-      + (partPosition === 'General' ? '' : ' · ' + String(partPosition).toLowerCase());
-  }
+  if (action.id === 'part') preparePart(state.body, state.errors);
 
   const suffix = state.query.toString();
   return {

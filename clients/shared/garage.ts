@@ -1,5 +1,6 @@
 import type { Api } from './api.ts';
 import type { Action } from './features.ts';
+import { normalizedModelName } from './moto-visuals.ts';
 
 export type Bike = { id: string; plate: string; make: string; model: string; odometer_km: number; model_year?: number | null };
 export type CatalogModel = { make: string; model: string; segment?: string; oil_interval_km?: number };
@@ -66,8 +67,16 @@ export function operationValues(action: Action, values: Record<string, string>) 
   return action.id === 'role' && values.role !== 'WORKSHOP_ADMIN' ? { ...values, workshopId: '' } : values;
 }
 
+export function findCatalogModel(catalog: CatalogModel[], bike?: Pick<Bike, 'make' | 'model'>) {
+  if (!bike) return undefined;
+  const make = normalizedModelName(bike.make);
+  const model = normalizedModelName(bike.model);
+  if (!make || !model) return undefined;
+  return catalog.find(item => normalizedModelName(item.make) === make && normalizedModelName(item.model) === model);
+}
+
 export function oilReviewSuggestion(catalog: CatalogModel[], bike?: Bike) {
-  return catalog.find(item => item.make === bike?.make && item.model === bike?.model)?.oil_interval_km;
+  return findCatalogModel(catalog, bike)?.oil_interval_km;
 }
 
 const number = new Intl.NumberFormat('es-CO', { maximumFractionDigits: 0 });
@@ -100,6 +109,13 @@ const labels: Record<string, string> = {
 
 type ResultField = { key: string; label: string; value: string; badge?: string };
 
+function readableSize(value: number): string {
+  const amount = new Intl.NumberFormat('es-CO', { maximumFractionDigits: 1 });
+  if (value >= 1024 * 1024) return amount.format(value / (1024 * 1024)) + ' MiB';
+  if (value >= 1024) return amount.format(value / 1024) + ' KiB';
+  return amount.format(value) + ' B';
+}
+
 function displayValue(name: string, value: unknown, reference: unknown): string {
   if (value == null) {
     return '—';
@@ -107,16 +123,7 @@ function displayValue(name: string, value: unknown, reference: unknown): string 
   if (typeof value === 'boolean') {
     return value ? 'Sí' : 'No';
   }
-  if (name === 'size' && typeof value === 'number') {
-    const amount = new Intl.NumberFormat('es-CO', { maximumFractionDigits: 1 });
-    if (value >= 1024 * 1024) {
-      return amount.format(value / (1024 * 1024)) + ' MiB';
-    }
-    if (value >= 1024) {
-      return amount.format(value / 1024) + ' KiB';
-    }
-    return amount.format(value) + ' B';
-  }
+  if (name === 'size' && typeof value === 'number') return readableSize(value);
   if (['availability', 'origin', 'status'].includes(name) && typeof value === 'string') {
     return optionLabel(value);
   }
@@ -129,10 +136,11 @@ function displayValue(name: string, value: unknown, reference: unknown): string 
   if (typeof value === 'number' && ['odometer_km', 'kilometers', 'recommended_km_interval'].includes(name)) {
     return distance(value);
   }
-  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}(?:T|$)/.test(value)) {
-    return readableDate(value);
-  }
-  return String(value);
+  return displayText(value);
+}
+
+function displayText(value: unknown): string {
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}(?:T|$)/.test(value) ? readableDate(value) : String(value);
 }
 
 function describeField(key: string, item: unknown, prefix: string, reference: unknown): ResultField[] {

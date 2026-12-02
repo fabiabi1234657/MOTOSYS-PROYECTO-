@@ -10,11 +10,11 @@ export const photoCredits = {
 export type PhotoKey = keyof typeof photoCredits;
 export type BikeImage = PhotoKey | 'street' | 'scooter' | 'adventure';
 
-const normalized = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, '');
+export const normalizedModelName = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, '');
 
 export function bikeImage(make: string, model: string, segment?: string): BikeImage {
-  const brand = normalized(make);
-  const name = normalized(model);
+  const brand = normalizedModelName(make);
+  const name = normalizedModelName(model);
   if (brand === 'honda' && name === 'cb125f') { return 'honda-cb125f'; }
   if (brand === 'yamaha' && name === 'nmax155') { return 'yamaha-nmax155'; }
   if (brand === 'bajaj' && (name === 'boxerct100' || name === 'ct100')) { return 'bajaj-ct100'; }

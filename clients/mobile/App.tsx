@@ -13,7 +13,7 @@ import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import { useFonts } from 'expo-font';
 import { Inter_400Regular, Inter_700Bold } from '@expo-google-fonts/inter';
-import { JetBrainsMono_400Regular } from '@expo-google-fonts/jetbrains-mono';
+import { findCatalogModel } from '../shared/garage.ts';
 import { ApiError, createApi, serverOrigin } from '../shared/api.ts';
 import type { Account, Api, Session } from '../shared/api.ts';
 import { accountPanels, prepare } from '../shared/features.ts';
@@ -256,7 +256,7 @@ export default function App() {
 
 function MobileApp() {
   const insets = useSafeAreaInsets();
-  const [fonts, fontError] = useFonts({ Inter_400Regular, Inter_700Bold, JetBrainsMono_400Regular });
+  const [fonts, fontError] = useFonts({ Inter_400Regular, Inter_700Bold });
   const [base, setBase] = useState('');
   const [originText, setOriginText] = useState('');
   const [session, setSession] = useState<NativeSession>();
@@ -300,16 +300,17 @@ function MobileApp() {
         if (!saved || !alive) {
           return;
         }
-        setBase(saved);
-        setOriginText(saved);
+        const origin = serverOrigin(saved);
+        setBase(origin);
+        setOriginText(origin);
         const stored = await SecureStore.getItemAsync('motosys.session');
         if (stored && alive) {
           const value = JSON.parse(stored) as NativeSession & { base: string };
-          if (value.base !== saved) {
+          if (value.base !== origin) {
             return;
           }
           try {
-            const current = await createApi(saved, value.token)<Session>('/api/core/auth/session');
+            const current = await createApi(origin, value.token)<Session>('/api/core/auth/session');
             setSession({ token: value.token, account: current.account });
           } catch (error) {
             if (!(error instanceof ApiError)) {
@@ -806,7 +807,7 @@ function MobileApp() {
                     onPress={() => navigate('vehicles', 'create')} />
                 </View>
               ) : <GarageSummary bike={activeBike}
-                segment={catalog.find(item => item.make === activeBike?.make && item.model === activeBike?.model)?.segment}
+                segment={findCatalogModel(catalog, activeBike)?.segment}
                 insights={insights} online={online}
                 onFuel={() => navigate('vehicles', 'event', 'fuel')} />}
               {activeBike && (
@@ -925,6 +926,11 @@ function AccountScreen({ role, pending, online, base, busy, onEdit, onDiscard, o
   );
 }
 
+async function checkServerHealth(base: string, signal: AbortSignal) {
+  const url = new URL('/health', serverOrigin(base));
+  return (await fetch(url.href, { signal, cache: 'no-store', redirect: 'error' })).ok;
+}
+
 function AccountConnection({ base, online }: Readonly<{ base: string; online: boolean }>) {
   const [state, setState] = useState('Consultando servidor…');
   const [attempt, retry] = useState(0);
@@ -937,9 +943,9 @@ function AccountConnection({ base, online }: Readonly<{ base: string; online: bo
     const timer = setTimeout(() => controller.abort(), 6000);
     let current = true;
     setState('Consultando servidor…');
-    void fetch(base + '/health', { signal: controller.signal, cache: 'no-store' })
-      .then(response => {
-        if (current) { setState(response.ok ? 'Servidor disponible' : 'Servidor no disponible'); }
+    void checkServerHealth(base, controller.signal)
+      .then(available => {
+        if (current) { setState(available ? 'Servidor disponible' : 'Servidor no disponible'); }
       })
       .catch(() => {
         if (current) { setState('Servidor no disponible'); }
@@ -1276,7 +1282,7 @@ function Operation({ action, catalog, defaults, busy, motorcycle, loadProfile, o
         }} />
         {!!catalogMake && catalogMake !== otherModel && (
           <CatalogPicker label="Modelo" value={catalogModel} options={choices.models}
-            preview={model => bikeImage(catalogMake, model, catalog.find(item => item.make === catalogMake && item.model === model)?.segment)} onPick={model => {
+            preview={model => bikeImage(catalogMake, model, findCatalogModel(catalog, { make: catalogMake, model })?.segment)} onPick={model => {
             setCatalogModel(model);
             setValues(previous => ({ ...previous, model: model === otherModel ? '' : model }));
           }} />

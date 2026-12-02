@@ -7,12 +7,23 @@ const ca = readFileSync('/checks/localhost.crt');
 const batch = randomBytes(8).toString('hex');
 const password = randomBytes(24).toString('base64url');
 const count = Number(process.env.ATTEMPTS ?? '1');
+const proxyOrigin = 'https://proxy:8443';
+
+function resourceId(value) {
+  assert.equal(typeof value, 'string');
+  assert.match(value, /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i);
+  return value;
+}
 
 function send(path, method = 'GET', data, headers = {}) {
+  const url = new URL(path, proxyOrigin);
+  assert.equal(url.origin, proxyOrigin);
+  assert.match(url.pathname, /^\/api\/(core|notify|analytics)\//);
   const body = Buffer.isBuffer(data) ? data : data === undefined ? '' : JSON.stringify(data);
   return new Promise((resolve, reject) => {
     const outgoing = request({
-      host: 'proxy', port: 8443, servername: 'localhost', ca, path, method, timeout: 10000,
+      host: 'proxy', port: 8443, servername: 'localhost', ca,
+      path: url.pathname + url.search, method, timeout: 10000,
       headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), ...headers },
     }, response => {
       response.setEncoding('utf8');
@@ -46,7 +57,7 @@ async function verifyDocuments(headers, motorcycle) {
   const list = await send(documents, 'GET', undefined, headers);
   assert.equal(list.status, 200);
   assert.ok(JSON.parse(list.payload).some(item => item.id === file.id));
-  const download = documents + '/' + file.id;
+  const download = documents + '/' + resourceId(file.id);
   const downloaded = await send(download, 'GET', undefined, headers);
   assert.equal(downloaded.status, 200);
   assert.equal(downloaded.payload, content);
@@ -154,7 +165,7 @@ async function verifySessionAndRetry() {
   const headers = { cookie: cookies.join('; '), 'x-csrf-token': csrf };
   const bike = await send('/api/core/motorcycles', 'POST', { plate: 'LAB12A', make: 'Honda', model: 'CB125F' }, headers);
   assert.equal(bike.status, 201);
-  const motorcycle = JSON.parse(bike.payload).id;
+  const motorcycle = resourceId(JSON.parse(bike.payload).id);
   const events = '/api/core/motorcycles/' + motorcycle + '/events';
   const expense = { kind: 'EXPENSE', category: 'combustible', description: 'Tanqueo de prueba',
     amountCop: 35000, occurredAt: '2026-12-01T12:00:00.000Z' };

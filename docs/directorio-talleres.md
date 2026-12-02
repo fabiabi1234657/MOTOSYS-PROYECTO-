@@ -31,8 +31,7 @@ La posición del motociclista se pide en primer plano y se redondea antes de con
 En una instalación con `TOTP_ENCRYPTION_KEY` configurada, un operador autorizado puede ejecutar el siguiente comando en PowerShell desde la raíz del repositorio. Sustituye el correo y usa el archivo de entorno de la instalación. La cuenta debe existir y no tener TOTP activo.
 
 ```powershell
-Get-Content -Raw infra/scripts/provision-workshop-mfa.mjs |
-  docker compose --env-file infra/.env -f infra/compose.apps.yml exec -T core-nestjs node --input-type=module - taller@example.invalid
+docker compose --env-file infra/.env -f infra/compose.apps.yml exec -T core-nestjs node src/provision-totp.mjs taller@example.invalid
 ```
 
 Entrega la URI al titular mediante un canal privado para que importe el secreto en su autenticador. La activación de TOTP revoca las sesiones previas. La asignación del taller se hace después desde el panel administrativo.

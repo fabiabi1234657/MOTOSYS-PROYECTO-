@@ -1,5 +1,4 @@
 import { bikeCredit, bikeImage, licenseUrl, panelIcon } from '../../shared/moto-visuals.ts';
-import { oilReviewSuggestion } from '../../shared/garage.ts';
 import { WorkshopDirectory } from './workshop-directory.tsx';
 import { workshopProfileDefaults } from '../../shared/workshop-directory.ts';
 import { MotoIcon, webBikeImage } from './moto-visuals.tsx';
@@ -10,7 +9,7 @@ import { ApiError, createApi } from '../../shared/api.ts';
 import type { Account, Session } from '../../shared/api.ts';
 import { accountPanels, prepare } from '../../shared/features.ts';
 import type { Action, Field } from '../../shared/features.ts';
-import { colombianDate, documentDownload, documentName, monthlyExpenses, monthTitle, shiftMonth, canAutoRun, optionLabel, availability, catalogChoices, distance, fixedContext, loadBikeInsights, missingContext, operationValues, otherModel, pesos, readableDate, recommendationSource, resultFields, shortcuts, showRegistrationField, predictionStatus } from '../../shared/garage.ts';
+import { findCatalogModel, oilReviewSuggestion, colombianDate, documentDownload, documentName, monthlyExpenses, monthTitle, shiftMonth, canAutoRun, optionLabel, availability, catalogChoices, distance, fixedContext, loadBikeInsights, missingContext, operationValues, otherModel, pesos, readableDate, recommendationSource, resultFields, shortcuts, showRegistrationField, predictionStatus } from '../../shared/garage.ts';
 import type { Bike, BikeInsights, CatalogModel, Workshop } from '../../shared/garage.ts';
 import '@fontsource/inter/400.css';
 import '@fontsource/inter/600.css';
@@ -267,7 +266,7 @@ function Form({ action, defaults = {}, catalog = [], motorcycle, loadProfile, on
               <legend>Modelo del catálogo</legend>
               <div className="catalog-model-grid">
                 {choices.models.map(model => {
-                  const entry = catalog.find(item => item.make === catalogMake && item.model === model);
+                  const entry = findCatalogModel(catalog, { make: catalogMake, model });
                   const image = bikeImage(catalogMake, model, entry?.segment);
                   const credit = bikeCredit(image);
                   return (
@@ -422,6 +421,48 @@ function Expenses({ revision }: Readonly<{ revision: number }>) {
 function PhotoCredit({ credit }: Readonly<{ credit: NonNullable<ReturnType<typeof bikeCredit>> }>) {
   return <span className="bike-credit"><a href={credit.source} target="_blank" rel="noreferrer">{credit.author}</a>
     {' · '}<a href={licenseUrl(credit.version)} target="_blank" rel="noreferrer">CC BY-SA {credit.version}</a></span>;
+}
+
+function BikeSummary({ bike, insights, segment, onShortcut }: Readonly<{
+  bike: Bike;
+  insights?: BikeInsights;
+  segment?: string;
+  onShortcut: (item: (typeof shortcuts)[number]) => void;
+}>) {
+  const image = bikeImage(bike.make, bike.model, segment);
+  const credit = bikeCredit(image);
+  const recommendation = insights?.recommendation;
+  const source = recommendationSource(recommendation);
+  return (
+    <section className="bike-summary" aria-label="Mi Moto" id="bike-summary" tabIndex={-1}>
+      <div className="bike-overview">
+        <div className="bike-reading">
+          <div className="bike-summary-head">
+            <h2>Mi Moto</h2>
+            <p className="bike-identity"><strong>{bike.plate}</strong> {bike.make} {bike.model}</p>
+          </div>
+          <dl className="bike-metrics">
+            <div><dt>Odómetro actual</dt><dd>{distance(bike.odometer_km)}</dd></div>
+            <div aria-busy={!insights}><dt>Gasto acumulado</dt><dd>{insights?.tco ? pesos(insights.tco.tco_cop) : availability(Boolean(insights))}</dd></div>
+            <div aria-busy={!insights}><dt>Próximo mantenimiento estimado</dt><dd>{recommendation
+              ? readableDate(recommendation.next_maintenance_date) + ' · ' + pesos(recommendation.expected_cost_cop)
+              : predictionStatus(Boolean(insights))}</dd>
+              {source && <small>{source}</small>}
+            </div>
+          </dl>
+          <div className="bike-shortcuts">
+            {shortcuts.map(item => <button type="button" key={item.id} onClick={() => onShortcut(item)}>
+              <MotoIcon name={item.id} />{item.label}
+            </button>)}
+          </div>
+        </div>
+        <figure className="bike-portrait">
+          <img src={webBikeImage(image)} alt="" width={540} height={340} />
+          <figcaption>{credit ? <PhotoCredit credit={credit} /> : 'Silueta de referencia'}</figcaption>
+        </figure>
+      </div>
+    </section>
+  );
 }
 
 function App() {
@@ -592,11 +633,10 @@ function App() {
   const emptyGarage = garageStatus === 'ready' && bikes.length === 0;
   const actions = panel.actions.filter(a => !emptyGarage || !a.fields?.some(field => field.name === 'motorcycleId'));
   const action = actions.find(a => a.id === choice) ?? actions[0];
-  const firstRegistration = panel.id === 'vehicles' && emptyGarage && choice === 'create';
+  const canRegisterBike = panel.actions.some(item => item.id === 'create');
+  const firstRegistration = panel.id === 'vehicles' && emptyGarage && canRegisterBike && action?.id === 'create';
   const activeBike = bikes.find(item => item.id === bike);
-  const bikeSegment = catalog.find(item => item.make === activeBike?.make && item.model === activeBike?.model)?.segment;
-  const activeImage = bikeImage(activeBike?.make ?? '', activeBike?.model ?? '', bikeSegment);
-  const activeCredit = bikeCredit(activeImage);
+  const bikeSegment = findCatalogModel(catalog, activeBike)?.segment;
   const activeShortcut = shortcuts.find(item => item.id === shortcut);
 
   async function handleLogout() {
@@ -666,7 +706,10 @@ function App() {
             <button type="button" onClick={() => void checkGarage()}>Reintentar</button>
           </section>
         )}
-        {panel.id === 'vehicles' && emptyGarage && !firstRegistration && (
+        {panel.id === 'vehicles' && emptyGarage && !canRegisterBike && (
+          <p role="status">Todavía no hay motos asignadas a tu taller.</p>
+        )}
+        {panel.id === 'vehicles' && emptyGarage && canRegisterBike && !firstRegistration && (
           <section className="detail garage-welcome" aria-labelledby="garage-welcome-title">
             <MotoIcon name={panelIcon('vehicles')} />
             <h2 id="garage-welcome-title" tabIndex={-1}>Agrega tu primera moto</h2>
@@ -679,41 +722,13 @@ function App() {
           </section>
         )}
         {panel.id === 'vehicles' && activeBike && (
-          <section className="bike-summary" aria-label="Mi Moto" key={bike} id="bike-summary" tabIndex={-1}>
-            <div className="bike-overview">
-            <div className="bike-reading">
-            <div className="bike-summary-head">
-              <h2>Mi Moto</h2>
-              {activeBike && (
-                <p className="bike-identity"><strong>{activeBike.plate}</strong> {activeBike.make} {activeBike.model}</p>
-              )}
-            </div>
-            {activeBike ? (
-              <>
-                <dl className="bike-metrics">
-                  <div><dt>Odómetro actual</dt><dd>{distance(activeBike.odometer_km)}</dd></div>
-                  <div aria-busy={!insights}><dt>Gasto acumulado</dt><dd>{insights?.tco ? pesos(insights.tco.tco_cop) : availability(Boolean(insights))}</dd></div>
-                  <div aria-busy={!insights}><dt>Próximo mantenimiento estimado</dt><dd>{insights?.recommendation
-                    ? readableDate(insights.recommendation.next_maintenance_date) + ' · ' + pesos(insights.recommendation.expected_cost_cop)
-                    : predictionStatus(Boolean(insights))}</dd>
-                    {!!recommendationSource(insights?.recommendation) && <small>{recommendationSource(insights?.recommendation)}</small>}
-                  </div>
-                </dl>
-                <div className="bike-shortcuts">
-                  {shortcuts.map(item => <button type="button" key={item.id} onClick={() => {
-                    setShortcut(item.id); setChoice(item.action); setData(undefined);
-                    requestAnimationFrame(() => document.getElementById('operation-title')?.focus());
-                  }}><MotoIcon name={item.id} />{item.label}</button>)}
-                </div>
-              </>
-            ) : <p>Selecciona o registra una motocicleta para ver su resumen.</p>}
-            </div>
-            {activeBike && <figure className="bike-portrait">
-              <img src={webBikeImage(activeImage)} alt="" width={540} height={340} />
-              <figcaption>{activeCredit ? <PhotoCredit credit={activeCredit} /> : 'Silueta de referencia'}</figcaption>
-            </figure>}
-            </div>
-          </section>
+          <BikeSummary key={bike} bike={activeBike} insights={insights} segment={bikeSegment}
+            onShortcut={item => {
+              setShortcut(item.id);
+              setChoice(item.action);
+              setData(undefined);
+              requestAnimationFrame(() => document.getElementById('operation-title')?.focus());
+            }} />
         )}
         {panel.id === 'analytics' && <Expenses revision={insightRevision} />}
         {panel.id === 'directory' && <WorkshopDirectory key={bike} api={api} motorcycle={activeBike} />}
