@@ -19,11 +19,13 @@ function send(path, method = 'GET', data, headers = {}) {
   const url = new URL(path, proxyOrigin);
   assert.equal(url.origin, proxyOrigin);
   assert.match(url.pathname, /^\/api\/(core|notify|analytics)\//);
+  const pathname = url.pathname.split('/').map(segment => encodeURIComponent(decodeURIComponent(segment))).join('/');
+  const query = url.searchParams.toString();
   const body = Buffer.isBuffer(data) ? data : data === undefined ? '' : JSON.stringify(data);
   return new Promise((resolve, reject) => {
     const outgoing = request({
       host: 'proxy', port: 8443, servername: 'localhost', ca,
-      path: url.pathname + url.search, method, timeout: 10000,
+      path: pathname + (query ? '?' + query : ''), method, timeout: 10000,
       headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), ...headers },
     }, response => {
       response.setEncoding('utf8');

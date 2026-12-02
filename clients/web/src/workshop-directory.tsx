@@ -58,7 +58,7 @@ export function WorkshopDirectory({ api, motorcycle }: Readonly<{ api: Api; moto
         </select></label>
       </div>
       <div className="directory-controls">
-        <button className="primary" disabled={busy}>Buscar</button>
+        <button type="submit" className="primary" disabled={busy}>Buscar</button>
         <button type="button" disabled={busy} onClick={() => void run(true)}>Buscar cerca de mí</button>
         <button type="button" disabled={busy} onClick={() => {
           setFilters(initialDirectoryFilters());

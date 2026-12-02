@@ -73,9 +73,11 @@ export function createApi(base = '', token?: string, csrf?: () => string) {
     body?: object,
     key?: string,
     binary = false,
+    options?: Pick<RequestInit, 'signal' | 'cache' | 'redirect'>,
   ): Promise<T> => {
     const headers = buildRequestHeaders(method, body, token, csrf, key);
     const response = await fetch(base + path, {
+      ...options,
       method,
       headers,
       credentials: token ? 'omit' : 'same-origin',
